@@ -559,6 +559,24 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
+        <Max xsi:type="xsd:boolean">false</Max>
+        <Min xsi:type="xsd:boolean">false</Min>
+        <Name>BigFlowRequireFavor</Name>
+        <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>False</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:double">0.5</Max>
+        <Min xsi:type="xsd:double">0.5</Min>
+        <Name>BigFlowFavorATR</Name>
+        <ParameterTypeSerializable>System.Double, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>0,5</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
         <Max xsi:type="xsd:boolean">true</Max>
         <Min xsi:type="xsd:boolean">true</Min>
         <Name>ShowCloudInStrategy</Name>
@@ -720,6 +738,8 @@
       <BigFlowExtremeTolTicks>4</BigFlowExtremeTolTicks>
       <BigFlowLicenseKey />
       <BigFlowLogCsv>true</BigFlowLogCsv>
+      <BigFlowRequireFavor>false</BigFlowRequireFavor>
+      <BigFlowFavorATR>0.5</BigFlowFavorATR>
       <ShowCloudInStrategy>true</ShowCloudInStrategy>
       <ShowDashboard>true</ShowDashboard>
       <DashboardPosition>BottomLeft</DashboardPosition>

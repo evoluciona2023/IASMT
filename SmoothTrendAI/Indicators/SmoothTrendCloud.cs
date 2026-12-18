@@ -170,6 +170,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 BigFlowExtremeBars      = 20;
                 BigFlowExtremeTolTicks  = 4;
                 BigFlowLicenseKey       = "";
+                BigFlowRequireFavor     = false;
+                BigFlowFavorATR         = 0.5;
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -548,19 +550,40 @@ namespace NinjaTrader.NinjaScript.Indicators
             bool   isLong = direction == "LONG";
             double stopD  = DistanciaStop(isLong, setupType);
             double lvl    = _bf.NivelEnContra(isLong, Close[0]);
-            if (double.IsNaN(lvl) || stopD <= 0)
-            {
-                _bfResumen = "sin nivel en contra";
-                return false;
-            }
-            double room  = Math.Abs(lvl - Close[0]);
-            double ratio = room / stopD;
-            _bfResumen = $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}R)";
-            if (ratio >= BigFlowRoomRisk) return false;
 
-            LogRechazada(direction, setupType, "BIGFLOW",
-                         $"nivel={lvl:F2} espacio={room:F2} ({ratio:F2}R < {BigFlowRoomRisk:F2}R)");
-            return true;
+            // Confirmación: nivel BigFlow a favor dentro/cerca de la nube
+            double top   = Math.Max(TriggerLine[0], SmoothTrendLine[0]);
+            double bot   = Math.Min(TriggerLine[0], SmoothTrendLine[0]);
+            double atrL  = _mktFilter != null && _mktFilter.AtrLong > 0 ? _mktFilter.AtrLong : ATR(14)[0];
+            double fav   = _bf.NivelAFavor(isLong, Close[0], top, bot, atrL * BigFlowFavorATR);
+            bool   favOk = !double.IsNaN(fav);
+            string conf  = favOk ? $"  BF✓ {(isLong ? "S" : "R")}={fav:F2}" : "  sin confirmación";
+
+            if (!double.IsNaN(lvl) && stopD > 0)
+            {
+                double room  = Math.Abs(lvl - Close[0]);
+                double ratio = room / stopD;
+                _bfResumen = $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}R)" + conf;
+                if (ratio < BigFlowRoomRisk)
+                {
+                    LogRechazada(direction, setupType, "BIGFLOW",
+                                 $"nivel={lvl:F2} espacio={room:F2} ({ratio:F2}R < {BigFlowRoomRisk:F2}R)");
+                    return true;
+                }
+            }
+            else
+                _bfResumen = "sin nivel en contra" + conf;
+
+            if (BigFlowRequireFavor && !favOk)
+            {
+                LogRechazada(direction, setupType, "BIGFLOW-CONF",
+                             $"sin nivel a favor a <={BigFlowFavorATR:F2} ATR de la nube");
+                return true;
+            }
+            if (favOk)
+                Draw.Text(this, $"BFok_{CurrentBar}", "BF✓", 0,
+                          isLong ? Low[0] - TickSize * 14 : High[0] + TickSize * 14, Brushes.Gold);
+            return false;
         }
 
         // Mismo stop que dibujan los niveles de entrada (TrendStart / CloudPullback)
@@ -1240,6 +1263,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         [Display(Name = "Licencia (vacío = la del GEX Panel)", Order = 8, GroupName = "8. BigFlow (GammaContext)")]
         public string BigFlowLicenseKey { get; set; }
+
+        [Display(Name = "Exigir confirmación (nivel a favor en la nube)",
+                 Description = "LONG: soporte BigFlow bajo el precio dentro/cerca de la nube. SHORT: resistencia. Apagado = solo marca BF✓ junto a la flecha.",
+                 Order = 9, GroupName = "8. BigFlow (GammaContext)")]
+        public bool BigFlowRequireFavor { get; set; }
+
+        [Range(0.0, 5.0)]
+        [Display(Name = "Cercanía del nivel a la nube (× ATR)",
+                 Description = "0 = el nivel debe estar dentro de la nube. 0.5 = hasta media ATR(50) por fuera del borde.",
+                 Order = 10, GroupName = "8. BigFlow (GammaContext)")]
+        public double BigFlowFavorATR { get; set; }
 
         // ─── Accessor del plot VWAP ────────────────────────────────────────
         [Browsable(false)]

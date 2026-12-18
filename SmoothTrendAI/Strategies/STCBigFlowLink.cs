@@ -151,6 +151,20 @@ namespace NinjaTrader.NinjaScript.Strategies
             return (isLong ? lvl > precio : lvl < precio) ? lvl : double.NaN;
         }
 
+        /// <summary>
+        /// Confirmación: nivel BigFlow A FAVOR (soporte bajo el precio en LONG,
+        /// resistencia sobre el precio en SHORT) dentro de la nube o a ≤ tol de ella.
+        /// NaN si no hay.
+        /// </summary>
+        public double NivelAFavor(bool isLong, double precio, double cloudTop, double cloudBottom, double tol)
+        {
+            double lvl = isLong ? Soporte : Resistencia;
+            if (double.IsNaN(lvl)) return double.NaN;
+            if (isLong ? lvl > precio : lvl < precio) return double.NaN;
+            if (lvl < cloudBottom - tol || lvl > cloudTop + tol) return double.NaN;
+            return lvl;
+        }
+
         public static string F(double v)
         {
             return double.IsNaN(v) ? "" : v.ToString("0.####", CultureInfo.InvariantCulture);

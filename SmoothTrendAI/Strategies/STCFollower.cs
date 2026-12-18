@@ -191,6 +191,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 BigFlowExtremeTolTicks  = 4;
                 BigFlowLicenseKey       = "";    // vacío = la del GEX Panel de GammaContext
                 BigFlowLogCsv           = true;
+                BigFlowRequireFavor     = false; // true = sin nivel a favor en la nube no hay entrada
+                BigFlowFavorATR         = 0.5;   // "cerca de la nube" = a ≤ 0.5 ATR(50) del borde
 
                 // Cooldown: evitar doble entrada en el mismo pullback
                 SetupCooldownBars = 3;
@@ -978,7 +980,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     _bfCsvBase  = Path.Combine(dir, $"STC_BF_{inst}_{DateTime.Now:yyyyMMdd_HHmmss}_{GetHashCode():X}");
                     _bfCsv      = new StreamWriter(_bfCsvBase + "_signals.csv", false);
                     _bfCsv.WriteLine("time,bar,state,direction,setup,close,stop,tp1,tp2,support,resistance,level_against," +
-                                     "room_pts,tp1_dist_pts,room_ratio,bubble_dir,bubble_vol,bubble_price,bubble_bar,big_buy,big_sell,blocked");
+                                     "room_pts,tp1_dist_pts,room_ratio,bubble_dir,bubble_vol,bubble_price,bubble_bar,big_buy,big_sell,blocked,favor_level,favor_ok,blocked_conf");
                 }
                 catch (Exception ex) { _bfCsv = null; Print($"[STC-BF] No se pudo crear el CSV: {ex.Message}"); }
             }
@@ -997,6 +999,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             double ratio   = double.IsNaN(room) || tp1Dist <= 0 ? double.NaN : room / tp1Dist;
             bool   blocked = UseBigFlowRoomFilter && !double.IsNaN(ratio) && ratio < BigFlowRoomFactor;
 
+            // Confirmación: nivel BigFlow a favor dentro/cerca de la nube
+            double top   = Math.Max(_cloud.TriggerValue, _cloud.SmoothValue);
+            double bot   = Math.Min(_cloud.TriggerValue, _cloud.SmoothValue);
+            double atrL  = _mkt.AtrLong > 0 ? _mkt.AtrLong : ATR(14)[0];
+            double fav   = _bf.NivelAFavor(isLong, Close[0], top, bot, atrL * BigFlowFavorATR);
+            bool   favOk = !double.IsNaN(fav);
+            bool   blockedConf = !blocked && BigFlowRequireFavor && !favOk;
+
             if (_bfCsv != null)
             {
                 var c = CultureInfo.InvariantCulture;
@@ -1010,13 +1020,28 @@ namespace NinjaTrader.NinjaScript.Strategies
                     STCBigFlowLink.F(_bf.BurbujaDir), STCBigFlowLink.F(_bf.BurbujaVol),
                     STCBigFlowLink.F(_bf.BurbujaPrecio), STCBigFlowLink.F(_bf.BurbujaBarra),
                     STCBigFlowLink.F(_bf.CompraGrande), STCBigFlowLink.F(_bf.VentaGrande),
-                    blocked ? "1" : "0"));
+                    blocked ? "1" : "0",
+                    STCBigFlowLink.F(fav), favOk ? "1" : "0", blockedConf ? "1" : "0"));
                 _bfCsv.Flush();
             }
 
             string nivel = double.IsNaN(lvl) ? "sin nivel en contra" : $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}×TP1)";
-            _bfDash = (UseBigFlowRoomFilter ? (blocked ? "✗  " : "✓  ") : "—  ") + nivel;
-            if (!blocked) return true;
+            string conf  = favOk ? $"  BF✓ {(isLong ? "S" : "R")}={fav:F2} en la nube" : "  sin confirmación";
+            _bfDash = (UseBigFlowRoomFilter ? (blocked || blockedConf ? "✗  " : "✓  ") : "—  ") + nivel + conf;
+
+            if (blockedConf)
+            {
+                _dashSignalStatus = $"⚠ BIGFLOW  sin nivel a favor en la nube";
+                Print($"[STC-DIAG] BLOQUEADO BigFlow: {direction} {setupType} sin nivel a favor a ≤{BigFlowFavorATR:F2} ATR de la nube");
+                return false;
+            }
+            if (!blocked)
+            {
+                if (favOk)
+                    Draw.Text(this, $"BFok_{CurrentBar}", "BF✓", 0,
+                              isLong ? Low[0] - TickSize * 14 : High[0] + TickSize * 14, Brushes.Gold);
+                return true;
+            }
 
             _dashSignalStatus = $"⚠ BIGFLOW  {nivel}  <{BigFlowRoomFactor:F2}×TP1";
             Print($"[STC-DIAG] BLOQUEADO BigFlow: {direction} {setupType} {nivel} < {BigFlowRoomFactor:F2}×TP1");
@@ -1440,6 +1465,16 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Registrar señales en CSV", Order = 10, GroupName = "10. BigFlow (GammaContext)",
                  Description = "Documents\\NinjaTrader 8\\STC_BigFlow\\ — señales con su contexto BigFlow y trades del run, para validar.")]
         public bool BigFlowLogCsv { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Exigir confirmación (nivel a favor en la nube)", Order = 11, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "LONG: soporte BigFlow bajo el precio dentro/cerca de la nube. SHORT: resistencia. Apagado = solo se marca (BF✓) y se registra.")]
+        public bool BigFlowRequireFavor { get; set; }
+
+        [NinjaScriptProperty, Range(0.0, 5.0)]
+        [Display(Name = "Cercanía del nivel a la nube (× ATR)", Order = 12, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "0 = el nivel debe estar dentro de la nube. 0.5 = hasta media ATR(50) por fuera del borde.")]
+        public double BigFlowFavorATR { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]
