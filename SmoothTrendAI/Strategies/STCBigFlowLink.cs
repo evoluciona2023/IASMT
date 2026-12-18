@@ -28,7 +28,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         public bool   Ok    { get; private set; }
         public string Error { get; private set; }
 
-        private Indicator      _ind;
+        // NinjaScriptBase (NinjaTrader.Core) y no Indicator: GammaContext está compilado
+        // contra NinjaTrader.Vendor, cuyo tipo Indicator NO es el de NinjaTrader.Custom
+        // (un "as Indicator" devuelve null aunque la factory haya creado el indicador).
+        private NinjaScriptBase _ind;
         private Series<double> _sup, _res, _bubPrice, _bubDir, _bubVol, _bubBar, _bigBuy, _bigSell;
 
         /// <summary>Licencia guardada por el GEX Panel de GammaContext (null si no hay).</summary>
@@ -74,8 +77,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (!Enum.IsDefined(modeType, modeName)) { Error = "modo " + modeName + " no existe en esta versión"; return false; }
                 object mode = Enum.Parse(modeType, modeName);
 
-                _ind = factory.Invoke(host, new object[] { licenseKey, mode, minVolume, aggWindowMs, extremeBars, extremeTolTicks }) as Indicator;
-                if (_ind == null) { Error = "la factory GCIBigFlow no devolvió un indicador"; return false; }
+                object created = factory.Invoke(host, new object[] { licenseKey, mode, minVolume, aggWindowMs, extremeBars, extremeTolTicks });
+                _ind = created as NinjaScriptBase;
+                if (_ind == null)
+                {
+                    Error = "la factory GCIBigFlow devolvió " + (created == null ? "null" : created.GetType().FullName);
+                    return false;
+                }
 
                 _sup      = Serie("SupportLevel");
                 _res      = Serie("ResistanceLevel");
