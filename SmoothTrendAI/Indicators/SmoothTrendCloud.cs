@@ -400,30 +400,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                         LogRechazada("LONG", "TrendStart", "Horario",
                                      $"hora={Time[0]:HH:mm}");
                     else if (!MercadoBloquea("LONG", "TrendStart"))
-                    {
-                        if (_isRealtime) _senalesHoy++;
-                        string crUpTag = "CrUp_" + CurrentBar;
-                        Draw.ArrowUp(this, crUpTag, true, 0,
-                            Low[0] - TickSize * 4, Brushes.Lime);
-                        var crUpTags = new List<string> { crUpTag };
-                        if (ShowEntryLevels && _isRealtime)
-                        {
-                            double entryP = Close[0];
-                            double atrP   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
-                            double stopD  = Math.Max(CloudWidth * 1.5,
-                                                Math.Max(atrP * 1.3, 6 * TickSize));
-                            crUpTags.AddRange(DibujarNiveles(true, CurrentBar, entryP,
-                                           entryP - stopD,
-                                           entryP + stopD * LevelTP1Ratio,
-                                           entryP + stopD * LevelTP2Ratio));
-                        }
-                        RegisterSignal(crUpTags);
-                        if (EnableAlerts && _isRealtime)
-                            Alert("STC_CrUp_" + CurrentBar, Priority.High,
-                                  $"SmoothTrendCloud — Cruce LONG {Instrument.FullName}",
-                                  NinjaTrader.Core.Globals.InstallDir + @"\sounds\Alert2.wav",
-                                  30, Brushes.LimeGreen, Brushes.Black);
-                    }
+                        EmitirSenal("LONG", "TrendStart", CurrentBar, Low[0] - TickSize * 4);
                 }
                 if (_hasCrossDownSignal)
                 {
@@ -431,30 +408,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                         LogRechazada("SHORT", "TrendStart", "Horario",
                                      $"hora={Time[0]:HH:mm}");
                     else if (!MercadoBloquea("SHORT", "TrendStart"))
-                    {
-                        if (_isRealtime) _senalesHoy++;
-                        string crDnTag = "CrDn_" + CurrentBar;
-                        Draw.ArrowDown(this, crDnTag, true, 0,
-                            High[0] + TickSize * 4, Brushes.Red);
-                        var crDnTags = new List<string> { crDnTag };
-                        if (ShowEntryLevels && _isRealtime)
-                        {
-                            double entryP = Close[0];
-                            double atrP   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
-                            double stopD  = Math.Max(CloudWidth * 1.5,
-                                                Math.Max(atrP * 1.3, 6 * TickSize));
-                            crDnTags.AddRange(DibujarNiveles(false, CurrentBar, entryP,
-                                           entryP + stopD,
-                                           entryP - stopD * LevelTP1Ratio,
-                                           entryP - stopD * LevelTP2Ratio));
-                        }
-                        RegisterSignal(crDnTags);
-                        if (EnableAlerts && _isRealtime)
-                            Alert("STC_CrDn_" + CurrentBar, Priority.High,
-                                  $"SmoothTrendCloud — Cruce SHORT {Instrument.FullName}",
-                                  NinjaTrader.Core.Globals.InstallDir + @"\sounds\Alert3.wav",
-                                  30, Brushes.OrangeRed, Brushes.Black);
-                    }
+                        EmitirSenal("SHORT", "TrendStart", CurrentBar, High[0] + TickSize * 4);
                 }
             }
 
@@ -500,7 +454,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     {
                         bool m15Ok = _idxM15 < 0 || !UseM15Confluence || _m15CloudIsUp;
                         if (m15Ok)
-                            EmitirSenalManual("LONG", CurrentBar, Low[0] - TickSize * 6);
+                            EmitirSenal("LONG", "CloudPullback", CurrentBar, Low[0] - TickSize * 6);
                         else
                             LogRechazada("LONG", "CloudPullback", "M15",
                                          $"m15=bajista señal=LONG barras={_barsInCurrentColor}");
@@ -515,7 +469,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     {
                         bool m15Ok = _idxM15 < 0 || !UseM15Confluence || !_m15CloudIsUp;
                         if (m15Ok)
-                            EmitirSenalManual("SHORT", CurrentBar, High[0] + TickSize * 6);
+                            EmitirSenal("SHORT", "CloudPullback", CurrentBar, High[0] + TickSize * 6);
                         else
                             LogRechazada("SHORT", "CloudPullback", "M15",
                                          $"m15=alcista señal=SHORT barras={_barsInCurrentColor}");
@@ -598,110 +552,114 @@ namespace NinjaTrader.NinjaScript.Indicators
             return Math.Max(distV, Math.Max(atrP * 1.3, 6 * TickSize));
         }
 
-        // ─── Señal manual Tipo 2 con validación IA opcional ───────────────
-        private void EmitirSenalManual(string direction, int barNum, double price)
+        // ─── Emisión de señal (TrendStart y CloudPullback) con IA opcional ─
+        // Ambos setups pasan por aquí: sin IA (o en histórico) la flecha se
+        // dibuja directa; con IA en tiempo real se consulta al modelo y la
+        // flecha solo aparece si aprueba. Así la IA cubre TODAS las entradas.
+        private void EmitirSenal(string direction, string setupType, int barNum, double price)
         {
             if (_isRealtime) _senalesHoy++;
             bool isLong = direction == "LONG";
-            string arrowTag = isLong ? $"T2_Up_{barNum}" : $"T2_Dn_{barNum}";
-            string textTag  = $"T2_Txt_{barNum}";
+            bool isT1   = setupType == "TrendStart";
+
+            string arrowTag = isT1 ? (isLong ? $"CrUp_{barNum}" : $"CrDn_{barNum}")
+                                   : (isLong ? $"T2_Up_{barNum}" : $"T2_Dn_{barNum}");
+            string textTag  = isT1 ? $"T1_Txt_{barNum}"  : $"T2_Txt_{barNum}";
+            string waitTag  = isT1 ? $"T1_Wait_{barNum}" : $"T2_Wait_{barNum}";
+            bool   autoSc   = isT1;
+            Brush  arrowBr  = isT1 ? (isLong ? Brushes.Lime : Brushes.Red)
+                                   : (isLong ? Brushes.Lime : Brushes.Magenta);
+            Brush  aiBr     = isT1 ? (isLong ? Brushes.Lime : Brushes.Red)
+                                   : (isLong ? Brushes.SpringGreen : Brushes.DeepPink);
+            Brush  alertBr  = isT1 ? (isLong ? Brushes.LimeGreen : Brushes.OrangeRed)
+                                   : (isLong ? Brushes.LimeGreen : Brushes.DeepPink);
+            string sound    = NinjaTrader.Core.Globals.InstallDir +
+                              (isT1 ? (isLong ? @"\sounds\Alert2.wav" : @"\sounds\Alert3.wav")
+                                    : @"\sounds\Alert1.wav");
+            string setupTxt = isT1 ? "Cruce" : "CloudPullback";
+
+            // Niveles: mismo stop para el dibujo, el filtro BigFlow y la IA
+            double entryP = Close[0];
+            double stopD  = DistanciaStop(isLong, setupType);
+            double stopP  = isLong ? entryP - stopD : entryP + stopD;
+            double tp1P   = isLong ? entryP + stopD * LevelTP1Ratio : entryP - stopD * LevelTP1Ratio;
+            double tp2P   = isLong ? entryP + stopD * LevelTP2Ratio : entryP - stopD * LevelTP2Ratio;
+            bool   showLvls = ShowEntryLevels && _isRealtime;
+            if (_isRealtime) _lastSignalTime = Time[0].ToString("HH:mm");
 
             if (!EnableAIValidation || string.IsNullOrEmpty(AIApiKey) || !_isRealtime)
             {
                 // Sin IA o barra histórica: flecha directa
-                if (isLong)
-                    Draw.ArrowUp(this,   arrowTag, false, 0, price, Brushes.Lime);
-                else
-                    Draw.ArrowDown(this, arrowTag, false, 0, price, Brushes.Magenta);
+                if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, 0, price, arrowBr);
+                else        Draw.ArrowDown(this, arrowTag, autoSc, 0, price, arrowBr);
 
-                var manualTags = new List<string> { arrowTag };
-                if (ShowEntryLevels && _isRealtime)
-                {
-                    double entryP = Close[0];
-                    double atrP   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
-                    double distV  = isLong
-                        ? entryP - (Low[0]  - LevelStopBufferTicks * TickSize)
-                        : (High[0] + LevelStopBufferTicks * TickSize) - entryP;
-                    double stopD  = Math.Max(distV, Math.Max(atrP * 1.3, 6 * TickSize));
-                    manualTags.AddRange(DibujarNiveles(isLong, barNum, entryP,
-                                   isLong ? entryP - stopD : entryP + stopD,
-                                   isLong ? entryP + stopD * LevelTP1Ratio : entryP - stopD * LevelTP1Ratio,
-                                   isLong ? entryP + stopD * LevelTP2Ratio : entryP - stopD * LevelTP2Ratio));
-                }
-                RegisterSignal(manualTags);
+                var tags = new List<string> { arrowTag };
+                if (showLvls)
+                    tags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P));
+                RegisterSignal(tags);
 
                 if (EnableAlerts && _isRealtime)
-                {
-                    _lastSignalTime = Time[0].ToString("HH:mm");
-                    Alert($"STC_T2_{direction}_{barNum}", Priority.High,
-                          $"SmoothTrendCloud — CloudPullback {direction} {Instrument.FullName}",
-                          NinjaTrader.Core.Globals.InstallDir + @"\sounds\Alert1.wav",
-                          30, isLong ? Brushes.LimeGreen : Brushes.DeepPink, Brushes.Black);
-                }
+                    Alert($"STC_{setupType}_{direction}_{barNum}", Priority.High,
+                          $"SmoothTrendCloud — {setupTxt} {direction} {Instrument.FullName}",
+                          sound, 30, alertBr, Brushes.Black);
                 return;
             }
 
-            _lastSignalTime  = Time[0].ToString("HH:mm");
-            _lastAIDecision  = "consultando...";
+            _lastAIDecision = "consultando...";
 
             // Con IA en tiempo real: marcador de espera mientras llega respuesta
-            string waitTag = $"T2_Wait_{barNum}";
             Draw.Dot(this, waitTag, false, 0, price, Brushes.Gray);
 
             // Capturar datos de la barra actual (Task.Run corre en hilo aparte)
-            double rsi     = CurrentBar >= 20 ? RSI(Input, 14, 3)[0] : 50.0;
-            double atrTks  = CurrentBar >= 20 && TickSize > 0 ? ATR(14)[0] / TickSize : 10.0;
-            double smaVol  = SMA(Volume, 20)[0];
-            double volRat  = smaVol > 0 ? Volume[0] / smaVol : 1.0;
-            double cwTicks = TickSize > 0 ? CloudWidth / TickSize : 0;
-            string instr   = Instrument?.FullName ?? "Unknown";
-            double closeP  = Close[0];
-            double highP   = High[0];
-            double lowP    = Low[0];
-            double openP   = Open[0];
-            double extAtr  = _mktFilter != null ? _mktFilter.ExtensionATR(isLong) : 0;
-            double adxV    = AdxValue;
-            double vwapTks = TickSize > 0 && _currentVWAP > 0 ? (Close[0] - _currentVWAP) / TickSize : 0;
-            double trigP   = TriggerLine[0];
-            double smthP   = SmoothTrendLine[0];
-            int    barsCol = _barsInCurrentColor;
+            var d = new DatosIA
+            {
+                Direction   = direction,
+                Setup       = setupType,
+                Instrument  = Instrument?.FullName ?? "Unknown",
+                Open        = Open[0],
+                Close       = entryP,
+                High        = High[0],
+                Low         = Low[0],
+                Trigger     = TriggerLine[0],
+                Smooth      = SmoothTrendLine[0],
+                CloudTicks  = TickSize > 0 ? CloudWidth / TickSize : 0,
+                BarsInColor = _barsInCurrentColor,
+                Rsi         = CurrentBar >= 20 ? RSI(Input, 14, 3)[0] : 50.0,
+                AtrTicks    = CurrentBar >= 20 && TickSize > 0 ? ATR(14)[0] / TickSize : 10.0,
+                ExtAtr      = _mktFilter != null ? _mktFilter.ExtensionATR(isLong) : 0,
+                Adx         = AdxValue,
+                VwapTicks   = TickSize > 0 && _currentVWAP > 0 ? (Close[0] - _currentVWAP) / TickSize : 0,
+                StopTicks   = TickSize > 0 ? stopD / TickSize : 0,
+                Tp1R        = LevelTP1Ratio,
+                BigFlow     = UseBigFlowFilter ? _bfResumen : "",
+                Hora        = Time[0].TimeOfDay,
+            };
+            double smaVol = SMA(Volume, 20)[0];
+            d.VolRatio    = smaVol > 0 ? Volume[0] / smaVol : 1.0;
+
             double minConf = AIMinConfidence;
             string prov    = AIProvider;
             string apiKey  = AIApiKey;
-            TimeSpan hora  = Time[0].TimeOfDay;
-            // Datos para niveles de entrada (capturar antes del Task.Run)
-            bool   showLvls  = ShowEntryLevels;
-            double atrPrice  = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
-            int    stopBuff  = LevelStopBufferTicks;
-            double tp1Ratio  = LevelTP1Ratio;
-            double tp2Ratio  = LevelTP2Ratio;
-            double tickSz    = TickSize;
-            // Datos para log de rechazadas por IA
-            bool   logRej    = LogRejectedSignals;
-            string logPath   = _rejectedLogPath;
-            string tsLog     = Time[0].ToString("yyyy-MM-dd HH:mm:ss");
-            double h_log     = Time[0].TimeOfDay.TotalHours;
-            string sesLog    = h_log >= 9.5  && h_log <= 11.5 ? "apertura"
-                             : h_log >= 14.0 && h_log <= 15.5 ? "tarde-NY"
-                             : h_log >= 11.5 && h_log <= 14.0 ? "mediodia"
-                             : "fuera-horario";
+            double tickSz  = TickSize;
+            bool   alerts  = EnableAlerts;
+            bool   logRej  = LogRejectedSignals;
+            string logPath = _rejectedLogPath;
+            string tsLog   = Time[0].ToString("yyyy-MM-dd HH:mm:ss");
+            string sesLog  = SesionNY(d.Hora);
 
             Task.Run(async () =>
             {
-                bool approved = false;
-                double conf   = 0;
-                string reason = "";
+                bool   approved = false;
+                double conf     = 0;
+                string reason   = "";
                 try
                 {
-                    (approved, conf, reason) = await ValidarConIAAsync(
-                        direction, instr, openP, closeP, highP, lowP,
-                        trigP, smthP, cwTicks, barsCol,
-                        rsi, atrTks, volRat, extAtr, adxV, vwapTks,
-                        minConf, prov, apiKey, hora);
+                    (approved, conf, reason) = await ValidarConIAAsync(d, minConf, prov, apiKey)
+                                                     .ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    reason = "error";
+                    reason = "error IA";
                     NinjaTrader.Code.Output.Process(
                         $"[SmoothTrendCloud IA] {ex.Message}",
                         NinjaTrader.NinjaScript.PrintTo.OutputTab1);
@@ -710,65 +668,48 @@ namespace NinjaTrader.NinjaScript.Indicators
                 // Encolar el dibujo para el próximo OnBarUpdate (contexto NT8 correcto).
                 // barsAgo se calcula en el momento de ejecución para ubicar el objeto
                 // en la barra de señal aunque hayan cerrado barras durante la espera.
-                bool   approvedCap  = approved;
-                double confCap      = conf;
-                string reasonCap    = reason;
+                bool   approvedCap = approved;
+                double confCap     = conf;
+                string reasonCap   = reason;
                 _pendingDraws.Enqueue(() =>
                 {
                     int bAgo = Math.Max(0, CurrentBar - barNum);
                     RemoveDrawObject(waitTag);
-                    LogDecisionIA(tsLog, instr, direction, approvedCap, confCap, reasonCap,
-                                  closeP, barsCol, cwTicks, rsi, atrTks, volRat, extAtr, adxV, vwapTks, sesLog);
+                    LogDecisionIA(tsLog, d, approvedCap, confCap, reasonCap, sesLog);
+                    double txtY = price + (isLong ? -tickSz * 12 : tickSz * 12);
+                    string corto = isT1 ? "T1" : "T2";
+
                     if (approvedCap)
                     {
-                        _lastAIDecision = $"✓ {direction} {confCap * 100:F0}%";
-                        if (isLong)
-                            Draw.ArrowUp(this,   arrowTag, false, bAgo, price, Brushes.SpringGreen);
-                        else
-                            Draw.ArrowDown(this, arrowTag, false, bAgo, price, Brushes.DeepPink);
+                        _lastAIDecision = $"✓ {corto} {direction} {confCap * 100:F0}%";
+                        if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, bAgo, price, aiBr);
+                        else        Draw.ArrowDown(this, arrowTag, autoSc, bAgo, price, aiBr);
 
-                        Draw.Text(this, textTag,
-                            $"IA {confCap * 100:F0}%\n{reasonCap}",
-                            bAgo, price + (isLong ? -tickSz * 12 : tickSz * 12),
-                            isLong ? Brushes.SpringGreen : Brushes.DeepPink);
+                        Draw.Text(this, textTag, $"IA {confCap * 100:F0}%\n{reasonCap}",
+                                  bAgo, txtY, aiBr);
 
                         var aiTags = new List<string> { arrowTag, textTag };
                         if (showLvls)
-                        {
-                            double distV = isLong
-                                ? closeP - (lowP  - stopBuff * tickSz)
-                                : (highP + stopBuff * tickSz) - closeP;
-                            double stopD = Math.Max(distV, Math.Max(atrPrice * 1.3, 6 * tickSz));
-                            aiTags.AddRange(DibujarNiveles(isLong, barNum, closeP,
-                                           isLong ? closeP - stopD : closeP + stopD,
-                                           isLong ? closeP + stopD * tp1Ratio : closeP - stopD * tp1Ratio,
-                                           isLong ? closeP + stopD * tp2Ratio : closeP - stopD * tp2Ratio,
-                                           bAgo));
-                        }
+                            aiTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, bAgo));
                         RegisterSignal(aiTags);
 
-                        if (EnableAlerts)
-                            Alert($"STC_AI_{direction}_{barNum}", Priority.High,
-                                  $"IA aprueba — CloudPullback {direction} {confCap*100:F0}%",
-                                  NinjaTrader.Core.Globals.InstallDir + @"\sounds\Alert1.wav",
-                                  30, isLong ? Brushes.LimeGreen : Brushes.DeepPink, Brushes.Black);
+                        if (alerts)
+                            Alert($"STC_AI_{setupType}_{direction}_{barNum}", Priority.High,
+                                  $"IA aprueba — {setupTxt} {direction} {confCap * 100:F0}%",
+                                  sound, 30, alertBr, Brushes.Black);
                     }
                     else
                     {
-                        _lastAIDecision = $"✗ {reasonCap}";
-                        Draw.Text(this, textTag,
-                            $"✗ {reasonCap}",
-                            bAgo, price + (isLong ? -tickSz * 12 : tickSz * 12),
-                            Brushes.DimGray);
+                        _lastAIDecision = $"✗ {corto} {reasonCap}";
+                        Draw.Text(this, textTag, $"✗ {reasonCap}", bAgo, txtY, Brushes.DimGray);
                         RegisterSignal(new List<string> { textTag });
 
                         if (logRej && !string.IsNullOrEmpty(logPath))
                         {
-                            var ci = CultureInfo.InvariantCulture;
                             string line =
-                                $"{tsLog},{instr},{direction},CloudPullback,IA," +
-                                $"{barsCol},{cwTicks.ToString("F1", ci)},{rsi.ToString("F1", ci)},{sesLog}," +
-                                $"\"conf={(confCap * 100).ToString("F0", ci)}% {reasonCap.Replace("\"", "'")}\"\n";
+                                $"{tsLog},{d.Instrument},{direction},{setupType},IA," +
+                                $"{d.BarsInColor},{d.CloudTicks.ToString("F1", Inv)},{d.Rsi.ToString("F1", Inv)},{sesLog}," +
+                                $"\"conf={(confCap * 100).ToString("F0", Inv)}% {reasonCap.Replace("\"", "'")}\"\n";
                             lock (_logLock)
                                 try { System.IO.File.AppendAllText(logPath, line); } catch { }
                         }
@@ -777,73 +718,99 @@ namespace NinjaTrader.NinjaScript.Indicators
             });
         }
 
-        private static async Task<(bool Approved, double Confidence, string Reason)>
-            ValidarConIAAsync(
-                string direction, string instrument,
-                double open, double close, double high, double low,
-                double triggerLine, double smoothLine,
-                double cloudWidthTicks, int barsInColor,
-                double rsi, double atrTicks, double volumeRatio,
-                double extensionAtr, double adx, double vwapDistTicks,
-                double minConfidence, string provider, string apiKey,
-                TimeSpan timeOfDay)
+        // Datos de la barra de señal que viajan al hilo de la consulta IA
+        private sealed class DatosIA
         {
-            // Clasificar sesión para dar contexto al AI
-            double h = timeOfDay.TotalHours;
-            // Etiqueta de sesión neutra: el modelo recibe la hora, no un juicio
-            string sesion = h >= 9.5  && h < 11.5 ? "apertura-NY"
-                          : h >= 11.5 && h < 14.0 ? "mediodia-NY"
-                          : h >= 14.0 && h <= 16.0 ? "tarde-NY"
-                          : "fuera-RTH";
+            public string   Direction, Setup, Instrument, BigFlow;
+            public double   Open, Close, High, Low, Trigger, Smooth, CloudTicks;
+            public int      BarsInColor;
+            public double   Rsi, AtrTicks, VolRatio, ExtAtr, Adx, VwapTicks, StopTicks, Tp1R;
+            public TimeSpan Hora;
+        }
 
-            // Vela de rechazo medida de verdad (con la apertura):
-            // mecha de rechazo = la del lado del toque (inferior en LONG, superior en SHORT)
-            bool   isLong = direction == "LONG";
-            double rango  = high - low;
-            double cuerpoPct = rango > 0 ? Math.Abs(close - open) / rango : 0;
+        // Etiqueta de sesión neutra: el modelo recibe la hora, no un juicio
+        private static string SesionNY(TimeSpan t)
+        {
+            double h = t.TotalHours;
+            return h >= 9.5  && h < 11.5  ? "apertura-NY"
+                 : h >= 11.5 && h < 14.0  ? "mediodia-NY"
+                 : h >= 14.0 && h <= 16.0 ? "tarde-NY"
+                 : "fuera-RTH";
+        }
+
+        private const string SYSTEM_IA =
+            "Eres un analista técnico experto en futuros US (NQ, ES, MNQ). " +
+            "Validas señales del indicador SmoothTrendCloud (nube entre dos EMA). Hay dos setups, " +
+            "y el CÓDIGO ya verificó su condición base, horario, filtro de mercado y espacio BigFlow: " +
+            "TrendStart = la línea rápida acaba de cruzar la lenta (inicio de tendencia; bars_in_color bajo es normal; " +
+            "lo clave es que el cruce tenga fuerza: vela a favor con cuerpo, adx subiendo, volumen, y que no llegue " +
+            "ya muy extendido). " +
+            "CloudPullback = en tendencia establecida el precio tocó la nube y cerró a favor (lo clave es la calidad " +
+            "del rechazo: mecha_rechazo_pct alta y vela a favor = rechazo fuerte). " +
+            "En ambos: extension_atr > 0.75 = entrada tardía; stop_ticks es el riesgo; bigflow describe el nivel de " +
+            "operaciones grandes en contra (espacio en R) y si hay uno a favor (BF✓). " +
+            "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
+            "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
+            "confidence = tu confianza en que la señal es buena, de 0.0 (mala) a 1.0 (excelente). " +
+            "reason = máximo 6 palabras. " +
+            "Responde ÚNICAMENTE con JSON exacto: " +
+            "{\"approved\":true/false,\"confidence\":0.0-1.0,\"reason\":\"máx 6 palabras\"}";
+
+        // Esquema de salida estructurada (Claude): garantiza JSON válido con estos campos
+        private const string SCHEMA_IA =
+            "{\"type\":\"object\",\"properties\":{" +
+            "\"approved\":{\"type\":\"boolean\"}," +
+            "\"confidence\":{\"type\":\"number\"}," +
+            "\"reason\":{\"type\":\"string\"}}," +
+            "\"required\":[\"approved\",\"confidence\",\"reason\"]," +
+            "\"additionalProperties\":false}";
+
+        private static async Task<(bool Approved, double Confidence, string Reason)>
+            ValidarConIAAsync(DatosIA d, double minConfidence, string provider, string apiKey)
+        {
+            // Vela medida de verdad (con la apertura):
+            // mecha de rechazo = la del lado contrario a la dirección (inferior en LONG, superior en SHORT)
+            bool   isLong    = d.Direction == "LONG";
+            double rango     = d.High - d.Low;
+            double cuerpoPct = rango > 0 ? Math.Abs(d.Close - d.Open) / rango : 0;
             double mechaPct  = rango > 0
-                ? (isLong ? Math.Min(open, close) - low : high - Math.Max(open, close)) / rango : 0;
-            bool   velaAFavor = isLong ? close >= open : close <= open;
+                ? (isLong ? Math.Min(d.Open, d.Close) - d.Low : d.High - Math.Max(d.Open, d.Close)) / rango : 0;
+            bool   velaAFavor = isLong ? d.Close >= d.Open : d.Close <= d.Open;
             var    ci = CultureInfo.InvariantCulture;
 
-            const string SYSTEM =
-                "Eres un analista técnico experto en futuros US (NQ, ES, MNQ). " +
-                "Recibes señales CloudPullback donde el CÓDIGO ya verificó: " +
-                "precio tocó el borde de la nube EMA y cerró dentro de la tendencia, " +
-                "con mínimo de barras en color requeridas. " +
-                "TU JUICIO añade valor en: calidad real de la vela de rechazo (mecha_rechazo_pct alta y " +
-                "vela a favor = rechazo fuerte), extensión respecto a la nube (extension_atr > 0.75 = tarde), " +
-                "fuerza de tendencia (adx), RSI y volumen relativo. " +
-                "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
-                "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
-                "confidence = tu confianza en que la señal es buena (0 = mala, 1 = excelente). " +
-                "Responde ÚNICAMENTE con JSON exacto: " +
-                "{\"approved\":true/false,\"confidence\":0.0-1.0,\"reason\":\"máx 6 palabras\"}";
-
-            string payload = $"{{" +
-                $"\"instrument\":\"{JEsc(instrument)}\"," +
-                $"\"direction\":\"{direction}\"," +
-                $"\"sesion\":\"{sesion}\"," +
-                $"\"hora\":\"{timeOfDay:hh\\:mm}\"," +
+            string payload = "{" +
+                $"\"setup\":\"{d.Setup}\"," +
+                $"\"instrument\":\"{JEsc(d.Instrument)}\"," +
+                $"\"direction\":\"{d.Direction}\"," +
+                $"\"sesion\":\"{SesionNY(d.Hora)}\"," +
+                $"\"hora\":\"{d.Hora:hh\\:mm}\"," +
                 $"\"mecha_rechazo_pct\":{(mechaPct * 100).ToString("F0", ci)}," +
                 $"\"cuerpo_pct\":{(cuerpoPct * 100).ToString("F0", ci)}," +
                 $"\"vela_a_favor\":{(velaAFavor ? "true" : "false")}," +
-                $"\"extension_atr\":{extensionAtr.ToString("F2", ci)}," +
-                $"\"adx_14\":{adx.ToString("F1", ci)}," +
-                $"\"dist_vwap_ticks\":{vwapDistTicks.ToString("F0", ci)}," +
-                $"\"cloud_width_ticks\":{cloudWidthTicks.ToString("F1", ci)}," +
-                $"\"bars_in_color\":{barsInColor}," +
-                $"\"rsi_14\":{rsi.ToString("F1", ci)}," +
-                $"\"atr_ticks\":{atrTicks.ToString("F1", ci)}," +
-                $"\"volume_ratio\":{volumeRatio.ToString("F2", ci)}" +
-                $"}}";
+                $"\"extension_atr\":{d.ExtAtr.ToString("F2", ci)}," +
+                $"\"adx_14\":{d.Adx.ToString("F1", ci)}," +
+                $"\"dist_vwap_ticks\":{d.VwapTicks.ToString("F0", ci)}," +
+                $"\"cloud_width_ticks\":{d.CloudTicks.ToString("F1", ci)}," +
+                $"\"bars_in_color\":{d.BarsInColor}," +
+                $"\"rsi_14\":{d.Rsi.ToString("F1", ci)}," +
+                $"\"atr_ticks\":{d.AtrTicks.ToString("F1", ci)}," +
+                $"\"volume_ratio\":{d.VolRatio.ToString("F2", ci)}," +
+                $"\"stop_ticks\":{d.StopTicks.ToString("F0", ci)}," +
+                $"\"tp1_r\":{d.Tp1R.ToString("F2", ci)}," +
+                $"\"bigflow\":\"{JEsc(string.IsNullOrEmpty(d.BigFlow) ? "sin datos" : d.BigFlow)}\"" +
+                "}";
 
             string responseText;
 
             if (provider == "Claude")
             {
-                string body = $"{{\"model\":\"claude-haiku-4-5-20251001\",\"max_tokens\":80," +
-                              $"\"system\":\"{JEsc(SYSTEM)}\"," +
+                // Claude Haiku 5.5 con salida estructurada (JSON garantizado por esquema).
+                // effort "low": clasificación corta y sensible a latencia (timeout 10 s);
+                // max_tokens deja margen por si el modelo decide razonar brevemente.
+                string body = "{\"model\":\"claude-haiku-5-5\",\"max_tokens\":1024," +
+                              "\"output_config\":{\"effort\":\"low\"," +
+                              "\"format\":{\"type\":\"json_schema\",\"schema\":" + SCHEMA_IA + "}}," +
+                              $"\"system\":\"{JEsc(SYSTEM_IA)}\"," +
                               $"\"messages\":[{{\"role\":\"user\",\"content\":\"{JEsc(payload)}\"}}]}}";
 
                 var req = new HttpRequestMessage(HttpMethod.Post,
@@ -854,13 +821,30 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                 var resp = await _http.SendAsync(req).ConfigureAwait(false);
                 var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                responseText = JObject.Parse(json)["content"]?[0]?["text"]?.ToString() ?? "";
+                var root = JObject.Parse(json);
+                if (!resp.IsSuccessStatusCode)
+                    throw new Exception($"HTTP {(int)resp.StatusCode}: " +
+                                        (root["error"]?["message"]?.ToString() ?? json));
+
+                string stop = root["stop_reason"]?.ToString() ?? "";
+                if (stop == "refusal")
+                    return (false, 0, "IA se negó a evaluar");
+                if (stop == "max_tokens")
+                    throw new Exception("respuesta cortada (max_tokens)");
+
+                // La respuesta puede traer bloques "thinking" antes del texto: leer por tipo
+                responseText = "";
+                var blocks = root["content"] as JArray;
+                if (blocks != null)
+                    foreach (var b in blocks)
+                        if (b["type"]?.ToString() == "text")
+                            responseText += b["text"]?.ToString() ?? "";
             }
             else // OpenAI
             {
                 string body = $"{{\"model\":\"gpt-4o-mini\",\"max_tokens\":80," +
                               $"\"messages\":[" +
-                              $"{{\"role\":\"system\",\"content\":\"{JEsc(SYSTEM)}\"}}," +
+                              $"{{\"role\":\"system\",\"content\":\"{JEsc(SYSTEM_IA)}\"}}," +
                               $"{{\"role\":\"user\",\"content\":\"{JEsc(payload)}\"}}]}}";
 
                 var req = new HttpRequestMessage(HttpMethod.Post,
@@ -883,33 +867,37 @@ namespace NinjaTrader.NinjaScript.Indicators
             var parsed  = JObject.Parse(responseText);
             bool ok     = parsed["approved"]?.Value<bool>() ?? false;
             double c    = parsed["confidence"]?.Value<double>() ?? 0;
+            if (c > 1.0 && c <= 100.0) c /= 100.0;          // por si responde en porcentaje
+            c = Math.Max(0.0, Math.Min(1.0, c));
             string rsn  = parsed["reason"]?.Value<string>() ?? "";
             return (ok && c >= minConfidence, c, rsn);
         }
 
         // ─── Registro de TODAS las decisiones de la IA (para medir si acierta) ─
-        private static void LogDecisionIA(string ts, string instr, string direction, bool approved,
-            double conf, string reason, double close, int barsCol, double cwTicks, double rsi,
-            double atrTks, double volRat, double extAtr, double adx, double vwapTks, string sesion)
+        // Archivo _v2: agrega setup, stop y BigFlow (el formato anterior no los tenía).
+        private static void LogDecisionIA(string ts, DatosIA d, bool approved,
+            double conf, string reason, string sesion)
         {
             try
             {
                 var    ci   = CultureInfo.InvariantCulture;
                 string path = System.IO.Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    "NinjaTrader 8", $"STC_IA_{DateTime.Today:yyyyMMdd}.csv");
-                string line = string.Join(",", ts, instr, direction, approved ? "1" : "0",
-                    conf.ToString("F2", ci), close.ToString("F2", ci), barsCol.ToString(ci),
-                    cwTicks.ToString("F1", ci), rsi.ToString("F1", ci), atrTks.ToString("F1", ci),
-                    volRat.ToString("F2", ci), extAtr.ToString("F2", ci), adx.ToString("F1", ci),
-                    vwapTks.ToString("F0", ci), sesion,
+                    "NinjaTrader 8", $"STC_IA_{DateTime.Today:yyyyMMdd}_v2.csv");
+                string line = string.Join(",", ts, d.Instrument, d.Setup, d.Direction, approved ? "1" : "0",
+                    conf.ToString("F2", ci), d.Close.ToString("F2", ci), d.StopTicks.ToString("F0", ci),
+                    d.BarsInColor.ToString(ci), d.CloudTicks.ToString("F1", ci), d.Rsi.ToString("F1", ci),
+                    d.AtrTicks.ToString("F1", ci), d.VolRatio.ToString("F2", ci), d.ExtAtr.ToString("F2", ci),
+                    d.Adx.ToString("F1", ci), d.VwapTicks.ToString("F0", ci), sesion,
+                    "\"" + (d.BigFlow ?? "").Replace("\"", "'") + "\"",
                     "\"" + (reason ?? "").Replace("\"", "'") + "\"") + "\n";
                 lock (_logLock)
                 {
                     if (!System.IO.File.Exists(path))
                         System.IO.File.WriteAllText(path,
-                            "time,instrument,direction,approved,confidence,close,bars_in_color,cloud_ticks," +
-                            "rsi,atr_ticks,volume_ratio,extension_atr,adx,vwap_dist_ticks,session,reason\n");
+                            "time,instrument,setup,direction,approved,confidence,close,stop_ticks,bars_in_color," +
+                            "cloud_ticks,rsi,atr_ticks,volume_ratio,extension_atr,adx,vwap_dist_ticks,session," +
+                            "bigflow,reason\n");
                     System.IO.File.AppendAllText(path, line);
                 }
             }
