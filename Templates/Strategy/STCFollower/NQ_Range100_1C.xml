@@ -532,11 +532,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:boolean">true</Max>
-        <Min xsi:type="xsd:boolean">true</Min>
+        <Max xsi:type="xsd:boolean">false</Max>
+        <Min xsi:type="xsd:boolean">false</Min>
         <Name>UseBigFlowRoomFilter</Name>
         <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>True</ValueSerializable>
+        <ValueSerializable>False</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -729,7 +729,7 @@
       <UseExtensionFilter>true</UseExtensionFilter>
       <MaxExtensionATR>0.75</MaxExtensionATR>
       <UseBigFlow>true</UseBigFlow>
-      <UseBigFlowRoomFilter>true</UseBigFlowRoomFilter>
+      <UseBigFlowRoomFilter>false</UseBigFlowRoomFilter>
       <BigFlowRoomFactor>1</BigFlowRoomFactor>
       <BigFlowConsistentBidAsk>false</BigFlowConsistentBidAsk>
       <BigFlowMinVolume>20</BigFlowMinVolume>

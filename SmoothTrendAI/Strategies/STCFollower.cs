@@ -182,7 +182,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // aún sin validar con Tick Replay. Sin GammaContext/licencia o sin datos
                 // (histórico sin Tick Replay) el filtro no bloquea nada: deja pasar la señal.
                 UseBigFlow              = true;
-                UseBigFlowRoomFilter    = true;
+                UseBigFlowRoomFilter    = false;   // 2026-12-28: en vivo no mejoró resultados; queda en solo registro
                 BigFlowRoomFactor       = 1.0;   // el nivel en contra debe estar más allá de 1.0 × distancia a TP1
                 BigFlowConsistentBidAsk = false; // false = BigTrades
                 BigFlowMinVolume        = 50;

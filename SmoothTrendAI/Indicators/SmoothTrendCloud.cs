@@ -163,6 +163,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 UseMarketFilter         = true;
                 MktMaxExtensionATR      = 0.75;
                 UseBigFlowFilter        = true;
+                BigFlowBlockRoom        = false;   // 2026-12-28: solo informa (marca BF✓, dashboard, IA)
                 BigFlowRoomRisk         = 1.0;
                 BigFlowConsistentBidAsk = false;
                 BigFlowMinVolume        = 50;
@@ -518,7 +519,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 double room  = Math.Abs(lvl - Close[0]);
                 double ratio = room / stopD;
                 _bfResumen = $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}R)" + conf;
-                if (ratio < BigFlowRoomRisk)
+                if (BigFlowBlockRoom && ratio < BigFlowRoomRisk)
                 {
                     LogRechazada(direction, setupType, "BIGFLOW",
                                  $"nivel={lvl:F2} espacio={room:F2} ({ratio:F2}R < {BigFlowRoomRisk:F2}R)");
@@ -1267,10 +1268,15 @@ namespace NinjaTrader.NinjaScript.Indicators
         // Solo afecta las flechas/alertas del indicador en el chart. Hospedado en
         // STCFollower no se usa: la estrategia aplica su propio filtro BigFlow.
 
-        [Display(Name = "Filtrar por niveles BigFlow (GammaContext)",
-                 Description = "No dibuja la flecha si hay un nivel BigFlow en contra más cerca que el espacio mínimo. Requiere GammaContext v1.5+ con licencia; en histórico, Tick Replay.",
+        [Display(Name = "Leer BigFlow (GammaContext)",
+                 Description = "Lee los niveles BigFlow: dashboard, marca BF✓ y contexto para la IA. Requiere GammaContext v1.5+ con licencia; en histórico, Tick Replay.",
                  Order = 1, GroupName = "8. BigFlow (GammaContext)")]
         public bool UseBigFlowFilter { get; set; }
+
+        [Display(Name = "Bloquear si el nivel en contra está cerca",
+                 Description = "Apagado (recomendado) = solo informa. Encendido = no dibuja la flecha si el nivel BigFlow en contra está más cerca que el espacio mínimo.",
+                 Order = 2, GroupName = "8. BigFlow (GammaContext)")]
+        public bool BigFlowBlockRoom { get; set; }
 
         [Range(0.1, 5.0)]
         [Display(Name = "Espacio mínimo hasta el nivel (× riesgo)",
