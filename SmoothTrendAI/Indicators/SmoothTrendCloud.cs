@@ -119,6 +119,9 @@ namespace NinjaTrader.NinjaScript.Indicators
         private ADX  _adxTrend;
         private bool _isTrending;
 
+        // ─── Panel de estado arrastrable ───────────────────────────────────
+        private STCPanel _panel;
+
         // ─── Filtro de condiciones de mercado (rango / volatilidad / extensión)
         private STCMarketFilter _mktFilter;
 
@@ -153,6 +156,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                 AIShowOnError           = true;
                 EnableAlerts            = true;
                 ShowDashboard           = true;
+                DashboardX              = -1;      // -1 = esquina superior derecha
+                DashboardY              = 30;
+                DashboardMinimized      = false;
                 UseM15Confluence        = false;
                 ShowEntryLevels         = true;
                 LevelStopBufferTicks    = 3;
@@ -266,10 +272,37 @@ namespace NinjaTrader.NinjaScript.Indicators
                             "BarrasEnColor,NubeTicks,RSI,Sesion,Detalle\n");
                 }
             }
+            else if (State == State.Historical)
+            {
+                if (ShowDashboard && ChartControl != null && !(Parent is NinjaTrader.NinjaScript.StrategyBase))
+                {
+                    _panel = new STCPanel { X = (float)DashboardX, Y = (float)DashboardY, Minimizado = DashboardMinimized };
+                    _panel.Cambio = (x, y, min) => { DashboardX = x; DashboardY = y; DashboardMinimized = min; };
+                    RemoveDrawObject("STC_Dashboard");
+                    ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
+                }
+            }
             else if (State == State.Realtime)
             {
                 _isRealtime = true;
             }
+            else if (State == State.Terminated)
+            {
+                if (_panel != null && ChartControl != null)
+                {
+                    var pnl = _panel;
+                    ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
+                }
+                _panel = null;
+            }
+        }
+
+        // Dibuja las líneas (base) y encima el panel de estado
+        protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
+        {
+            base.OnRender(chartControl, chartScale);
+            if (ShowDashboard && _panel != null)
+                _panel.Render(RenderTarget, chartControl, ChartPanel);
         }
 
         protected override void OnBarUpdate()
@@ -793,7 +826,11 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 hubo = true;
             }
-            if (hubo) ForceRefresh();
+            if (hubo)
+            {
+                if (ShowDashboard && _panel != null && CurrentBar >= 0) ActualizarDashboard();
+                ForceRefresh();
+            }
         }
 
 
@@ -809,44 +846,50 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Dashboard de estado en el chart ──────────────────────────────
         private void ActualizarDashboard()
         {
-            string dir    = _lastColorWasUp ? "▲ Alcista" : "▼ Bajista";
-            string m15    = _idxM15 < 0    ? "—"
-                          : _m15CloudIsUp   ? "▲" : "▼";
-            string conflu = _idxM15 >= 0 && UseM15Confluence
-                          ? $" | M15: {m15}" : "";
+            if (_panel == null) return;
+            if (State == State.Historical && CurrentBar < Bars.Count - 2) return;   // solo lo reciente
+            bool alcista = _lastColorWasUp;
+            string inst  = Instrument?.MasterInstrument?.Name ?? "";
+            _panel.Empezar($"SmoothTrendCloud  ·  {inst}", alcista ? "▲ ALCISTA" : "▼ BAJISTA",
+                           alcista ? STCEstado.Ok : STCEstado.Bloqueo);
 
-            string filtros =
-                $"TF:{(UseTimeFilter       ? "✓" : "—")}  " +
-                $"M15:{(UseM15Confluence   ? "✓" : "—")}  " +
-                $"LOG:{(LogRejectedSignals ? "✓" : "—")}";
+            string m15 = _idxM15 >= 0 && UseM15Confluence ? $"   ·   M15 {(_m15CloudIsUp ? "▲" : "▼")}" : "";
+            _panel.Fila("Nube", $"{(alcista ? "Alcista" : "Bajista")}  ·  {_barsInCurrentColor} barras{m15}",
+                        alcista ? STCEstado.Ok : STCEstado.Bloqueo);
 
-            string vwapLinea = _currentVWAP > 0
-                ? $"VWAP : {_currentVWAP:F2}  {(Close[0] > _currentVWAP ? "▲ arriba" : "▼ abajo")}"
-                : "VWAP : calculando...";
+            if (UseDayDirection)
+            {
+                string dia = DiaResumen();
+                _panel.Fila("Día", dia, dia.Contains("solo") ? STCEstado.Ok
+                                     : dia.Contains("ninguna") ? STCEstado.Alerta : STCEstado.Neutro);
+            }
+            if (ShowTrendRegime)
+                _panel.Fila("Régimen", $"{(_isTrending ? "Tendencia" : "Rango")}  ·  ADX {AdxValue:F1}",
+                            _isTrending ? STCEstado.Info : STCEstado.Neutro);
+            if (UseMarketFilter && _mktFilter != null)
+            {
+                bool ext = _mktFilter.IsExtended(alcista);
+                _panel.Fila("Mercado", _mktFilter.Resumen(), ext ? STCEstado.Alerta : STCEstado.Ok);
+            }
+            if (_currentVWAP > 0)
+                _panel.Fila("VWAP", $"{_currentVWAP:F2}  ·  precio {(Close[0] > _currentVWAP ? "arriba" : "abajo")}", STCEstado.Info);
+            if (UseBigFlowFilter)
+                _panel.Fila("BigFlow", _bfResumen.Length > 0 ? _bfResumen : "sin datos",
+                            _bfResumen.Contains("BF✓") ? STCEstado.Ok : STCEstado.Neutro);
 
-            string regimenLinea = ShowTrendRegime
-                ? $"Régimen: {(_isTrending ? "▲ Tendencia" : "▬ Rango")}  (ADX={AdxValue:F1})\n"
-                : "";
-
-            string text =
-                $"── SmoothTrendCloud ──\n" +
-                $"Nube : {dir} ({_barsInCurrentColor} barras){conflu}\n" +
-                $"Señal: {_lastSignalTime}  (hoy: {_senalesHoy})\n" +
-                $"{vwapLinea}\n" +
-                regimenLinea +
-                (UseMarketFilter && _mktFilter != null ? $"Mercado: {_mktFilter.Resumen()}\n" : "") +
-                (UseBigFlowFilter && _bfResumen.Length > 0 ? $"BigFlow: {_bfResumen}\n" : "") +
-                (UseDayDirection ? $"Día  : {DiaResumen()}\n" : "") +
-                $"IA   : {_lastAIDecision}\n" +
-                $"Filtros: {filtros}";
-
-            Draw.TextFixed(this, "STC_Dashboard", text,
-                           TextPosition.TopRight,
-                           Brushes.WhiteSmoke,
-                           new SimpleFont("Courier New", 10) { Bold = true },
-                           Brushes.Transparent,
-                           new SolidColorBrush(Color.FromArgb(170, 15, 15, 25)),
-                           90);
+            _panel.Separador();
+            _panel.Fila("Señal", $"{_lastSignalTime}   ·   hoy {_senalesHoy}", _senalesHoy > 0 ? STCEstado.Info : STCEstado.Neutro);
+            if (EnableAIValidation)
+            {
+                string ia = _lastAIDecision;
+                STCEstado e = STCPanel.Prefijo(ref ia);
+                _panel.Fila("IA", ia, e == STCEstado.Info ? STCEstado.Neutro : e);
+            }
+            else
+                _panel.Fila("IA", "apagada", STCEstado.Neutro);
+            _panel.Fila("Filtros", $"horario {(UseTimeFilter ? "sí" : "no")}  ·  M15 {(UseM15Confluence ? "sí" : "no")}  ·  " +
+                                   $"registro {(LogRejectedSignals ? "sí" : "no")}", STCEstado.Neutro);
+            _panel.Publicar();
         }
 
         // ─── Niveles de entrada/stop/TP en el chart ───────────────────────
@@ -1092,6 +1135,14 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "Panel en esquina superior derecha con dirección de nube, última señal y decisión de IA",
                  Order = 7, GroupName = "3. Validación IA")]
         public bool ShowDashboard { get; set; }
+
+        // Posición del panel (se guarda con el workspace al moverlo; no se muestran en la ventana)
+        [Browsable(false)]
+        public double DashboardX { get; set; }
+        [Browsable(false)]
+        public double DashboardY { get; set; }
+        [Browsable(false)]
+        public bool DashboardMinimized { get; set; }
 
         [NinjaScriptProperty]
         [Display(Name = "Filtro confluencia M15",

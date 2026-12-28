@@ -63,7 +63,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         private StreamWriter   _bfCsv;
         private string         _bfCsvBase;
         private string         _bfDash = "—  desactivado";
-        private string         _bfIA   = "";               // resumen BigFlow para la IA (cultura invariante)
+        private string         _bfIA   = "";
+        private STCPanel       _panel;             // tablero arrastrable               // resumen BigFlow para la IA (cultura invariante)
 
         // ── Validación IA (solo registro: opina, no bloquea) ────────────────
         private volatile string _iaDash = "—  desactivada";
@@ -232,6 +233,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 ShowCloudInStrategy = true;
                 ShowDashboard       = true;
                 DashboardPosition   = TextPosition.TopRight;
+                DashboardX          = -9999;   // -9999 = usar 'Posición del tablero'
+                DashboardY          = -9999;
+                DashboardMinimized  = false;
             }
             else if (State == State.Configure)
             {
@@ -319,6 +323,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                     }
                 }
             }
+            else if (State == State.Historical)
+            {
+                if (ShowDashboard && ChartControl != null)
+                {
+                    bool izq = DashboardPosition == TextPosition.TopLeft || DashboardPosition == TextPosition.BottomLeft;
+                    bool abajo = DashboardPosition == TextPosition.BottomLeft || DashboardPosition == TextPosition.BottomRight;
+                    _panel = new STCPanel
+                    {
+                        X = DashboardX > -9000 ? (float)DashboardX : (izq ? 10f : -1f),
+                        Y = DashboardY > -9000 ? (float)DashboardY : (abajo ? 100000f : 30f),
+                        Minimizado = DashboardMinimized
+                    };
+                    _panel.Cambio = (x, y, min) => { DashboardX = x; DashboardY = y; DashboardMinimized = min; };
+                    RemoveDrawObject("STC_Dashboard");
+                    ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
+                }
+            }
             else if (State == State.Realtime)
             {
                 _riskManager.ResetDaily();
@@ -342,6 +363,12 @@ namespace NinjaTrader.NinjaScript.Strategies
             else if (State == State.Terminated)
             {
                 _journal?.Dispose();
+                if (_panel != null && ChartControl != null)
+                {
+                    var pnl = _panel;
+                    ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
+                }
+                _panel = null;
                 CerrarBigFlowCsv();
             }
         }
@@ -1207,75 +1234,100 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private void DibujarTablero()
         {
-            const string V  = "✓";
-            const string X  = "✗";
-            const string NA = "—";
+            if (_panel == null) return;
+            if (State == State.Historical && CurrentBar < Bars.Count - 2) return;   // solo lo reciente
 
             // Señal detectada esta barra
-            string senal = "Sin señal";
-            if      (EnterOnTipo2 && _cloud.TouchedCloudFromAbove) senal = "CloudPullback  LONG  ↑";
+            string senal = "sin señal";
+            if      (EnterOnTipo2 && _cloud.TouchedCloudFromAbove) senal = "CloudPullback  LONG ↑";
             else if (EnterOnTipo2 && _cloud.TouchedCloudFromBelow) senal = "CloudPullback  SHORT ↓";
-            else if (EnterOnTipo1 && _cloud.HasCrossUpSignal)      senal = "TrendStart     LONG  ↑";
-            else if (EnterOnTipo1 && _cloud.HasCrossDownSignal)    senal = "TrendStart     SHORT ↓";
+            else if (EnterOnTipo1 && _cloud.HasCrossUpSignal)      senal = "TrendStart  LONG ↑";
+            else if (EnterOnTipo1 && _cloud.HasCrossDownSignal)    senal = "TrendStart  SHORT ↓";
 
-            // Horario
-            bool   timeOk  = !UseTimeFilter || EsHorarioCalidad();
-            string timeStr = UseTimeFilter
-                ? $"{(timeOk ? V : X)}  {Time[0]:HH:mm}  ({HoraInicio/100:D2}:{HoraInicio%100:D2}–{HoraFin/100:D2}:{HoraFin%100:D2})"
-                : $"{NA}  desactivado";
+            bool   riskOk = _riskManager.CanTrade();
+            string estado = _dashSignalStatus ?? "";
+            STCEstado eEstado = STCPanel.Prefijo(ref estado);
 
-            // ADX
+            // Insignia de la cabecera: qué está haciendo la estrategia ahora
+            string    insig;  STCEstado eInsig;
+            if (State != State.Realtime)        { insig = "HISTÓRICO";   eInsig = STCEstado.Neutro; }
+            else if (_positionOpen)              { insig = "EN POSICIÓN"; eInsig = STCEstado.Info; }
+            else if (!riskOk)                    { insig = "DETENIDO";    eInsig = STCEstado.Bloqueo; }
+            else if (eEstado == STCEstado.Ok)    { insig = "ENTRADA";     eInsig = STCEstado.Ok; }
+            else if (eEstado == STCEstado.Alerta){ insig = "BLOQUEADO";   eInsig = STCEstado.Alerta; }
+            else                                 { insig = "ESPERANDO";   eInsig = STCEstado.Neutro; }
+
+            string inst = Instrument?.MasterInstrument?.Name ?? "";
+            _panel.Empezar($"STCFollower  ·  {inst}", insig, eInsig);
+
+            // Señal y estado
+            _panel.Fila("Señal", senal, senal == "sin señal" ? STCEstado.Neutro : STCEstado.Info);
+            _panel.Fila("Estado", estado.Length > 0 ? estado : "—", eEstado == STCEstado.Info ? STCEstado.Neutro : eEstado);
+            _panel.Separador();
+
+            // Filtros
+            bool timeOk = !UseTimeFilter || EsHorarioCalidad();
+            _panel.Fila("Horario", UseTimeFilter
+                    ? $"{Time[0]:HH:mm}   (opera {HoraInicio / 100:D2}:{HoraInicio % 100:D2}–{HoraFin / 100:D2}:{HoraFin % 100:D2})"
+                    : "sin filtro", UseTimeFilter ? (timeOk ? STCEstado.Ok : STCEstado.Bloqueo) : STCEstado.Neutro);
+
             double adxVal = _adx[0];
             bool   adxOk  = !UseADXFilter || Math.Round(adxVal, 1) >= ADXMinTrend;
-            string adxStr = UseADXFilter
-                ? $"{(adxOk ? V : X)}  {adxVal:F1}  (mín {ADXMinTrend})"
-                : $"{NA}  desactivado";
+            _panel.Fila("ADX", UseADXFilter ? $"{adxVal:F1}   (mín {ADXMinTrend})" : $"{adxVal:F1}   (sin filtro)",
+                        UseADXFilter ? (adxOk ? STCEstado.Ok : STCEstado.Bloqueo) : STCEstado.Neutro);
 
-            // Condiciones de mercado
-            string mktStr = (UseRangeFilter || UseVolatilityFilter || UseExtensionFilter)
-                ? $"{(_mkt.IsRange || _mkt.IsVolatile ? X : V)}  {_mkt.Resumen()}"
-                : $"{NA}  desactivado";
+            if (UseRangeFilter || UseVolatilityFilter || UseExtensionFilter)
+                _panel.Fila("Mercado", _mkt.Resumen(), _mkt.IsRange || _mkt.IsVolatile ? STCEstado.Bloqueo : STCEstado.Ok);
 
-            // Cooldown
-            int    barsDesdeLast = CurrentBar - _lastSetupBar;
-            bool   coolOk        = SetupCooldownBars == 0 || barsDesdeLast >= SetupCooldownBars;
-            string coolStr       = SetupCooldownBars > 0
-                ? $"{(coolOk ? V : X)}  {barsDesdeLast} barras  (mín {SetupCooldownBars})"
-                : $"{NA}  desactivado";
+            if (UseDayDirection)
+            {
+                string dia = DiaResumen();
+                _panel.Fila("Día", dia, dia.Contains("solo") ? STCEstado.Ok
+                                     : dia.Contains("ninguna") ? STCEstado.Alerta : STCEstado.Neutro);
+            }
 
-            // Riesgo diario y semanal
-            bool   riskOk   = _riskManager.CanTrade();
-            int    winRate   = _riskManager.DailyTrades > 0
-                ? (int)Math.Round(_riskManager.DailyWinRate * 100) : 0;
-            string riskStr  = $"{(riskOk ? V : X)}  {_riskManager.DailyTrades}/{MaxDailyTrades} trades  " +
-                              $"WR={winRate}%  P&L=${_riskManager.DailyPnL:F0}  " +
-                              $"sem={_riskManager.WeeklyTrades}/{MaxWeeklyTrades}";
+            string bf = _bfDash ?? "";
+            STCEstado eBf = STCPanel.Prefijo(ref bf);
+            _panel.Fila("BigFlow", bf, eBf == STCEstado.Info ? STCEstado.Neutro : eBf);
 
-            // Posición
-            string posStr = _positionOpen
-                ? $"{_activeDirection}  {Position.Quantity}c  entry={_activeEntryPrice:F2}"
-                : "FLAT";
+            if (UseAIValidation)
+            {
+                string ia = _iaDash ?? "";
+                STCEstado eIa = STCPanel.Prefijo(ref ia);
+                _panel.Fila("IA", ia, eIa == STCEstado.Info ? STCEstado.Neutro : eIa);
+            }
 
-            string txt =
-                "── STCFollower ──────────────────────────\n" +
-                $" Señal   : {senal}\n"                       +
-                $" Estado  : {_dashSignalStatus}\n"           +
-                "─────────────────────────────────────────\n" +
-                $" Horario : {timeStr}\n"                     +
-                $" ADX     : {adxStr}\n"                      +
-                $" Mercado : {mktStr}\n"                      +
-                (UseDayDirection ? $" Día     : {DiaResumen()}\n" : "") +
-                $" BigFlow : {_bfDash}\n"                      +
-                (UseAIValidation ? $" IA      : {_iaDash}\n" : "") +
-                $" Cooldown: {coolStr}\n"                     +
-                $" Riesgo  : {riskStr}\n"                     +
-                "─────────────────────────────────────────\n" +
-                $" Posición: {posStr}\n";
+            int  desde  = CurrentBar - _lastSetupBar;
+            bool coolOk = SetupCooldownBars == 0 || desde >= SetupCooldownBars;
+            if (SetupCooldownBars > 0)
+                _panel.Fila("Cooldown", coolOk ? "listo" : $"{desde}/{SetupCooldownBars} barras",
+                            coolOk ? STCEstado.Ok : STCEstado.Alerta);
+            _panel.Separador();
 
-            Draw.TextFixed(this, "STC_Dashboard", txt, DashboardPosition,
-                Brushes.White,
-                new NinjaTrader.Gui.Tools.SimpleFont("Courier New", 10),
-                Brushes.Transparent, Brushes.Black, 80);
+            // Riesgo y posición
+            int winRate = _riskManager.DailyTrades > 0 ? (int)Math.Round(_riskManager.DailyWinRate * 100) : 0;
+            _panel.Fila("Hoy", $"{_riskManager.DailyTrades}/{MaxDailyTrades} trades   ·   P&L ${_riskManager.DailyPnL:F0}   ·   acierto {winRate}%",
+                        riskOk ? (_riskManager.DailyPnL >= 0 ? STCEstado.Ok : STCEstado.Alerta) : STCEstado.Bloqueo);
+            _panel.Fila("Semana", $"{_riskManager.WeeklyTrades}/{MaxWeeklyTrades} trades", STCEstado.Neutro);
+
+            if (_positionOpen && Position.MarketPosition != MarketPosition.Flat)
+            {
+                double pnl = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, Close[0]);
+                _panel.Fila("Posición", $"{_activeDirection} {Position.Quantity}c @ {_activeEntryPrice:F2}   ·   stop {_activeStopPrice:F2}   ·   ${pnl:F0}",
+                            pnl >= 0 ? STCEstado.Ok : STCEstado.Bloqueo);
+            }
+            else
+                _panel.Fila("Posición", "sin posición", STCEstado.Neutro);
+
+            _panel.Publicar();
+        }
+
+        // Dibuja las líneas de la nube (base) y encima el tablero
+        protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
+        {
+            base.OnRender(chartControl, chartScale);
+            if (ShowDashboard && _panel != null)
+                _panel.Render(RenderTarget, chartControl, ChartPanel);
         }
 
         // ─── Helper horario ───────────────────────────────────────────────────
@@ -1649,5 +1701,13 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         [Display(Name = "Posición del tablero", Order = 3, GroupName = "7. Visualización")]
         public TextPosition DashboardPosition { get; set; }
+
+        // Posición del tablero tras moverlo con el mouse (se guarda con el workspace)
+        [Browsable(false)]
+        public double DashboardX { get; set; }
+        [Browsable(false)]
+        public double DashboardY { get; set; }
+        [Browsable(false)]
+        public bool DashboardMinimized { get; set; }
     }
 }
