@@ -658,6 +658,10 @@ namespace NinjaTrader.NinjaScript.Indicators
             double closeP  = Close[0];
             double highP   = High[0];
             double lowP    = Low[0];
+            double openP   = Open[0];
+            double extAtr  = _mktFilter != null ? _mktFilter.ExtensionATR(isLong) : 0;
+            double adxV    = AdxValue;
+            double vwapTks = TickSize > 0 && _currentVWAP > 0 ? (Close[0] - _currentVWAP) / TickSize : 0;
             double trigP   = TriggerLine[0];
             double smthP   = SmoothTrendLine[0];
             int    barsCol = _barsInCurrentColor;
@@ -690,9 +694,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                 try
                 {
                     (approved, conf, reason) = await ValidarConIAAsync(
-                        direction, instr, closeP, highP, lowP,
+                        direction, instr, openP, closeP, highP, lowP,
                         trigP, smthP, cwTicks, barsCol,
-                        rsi, atrTks, volRat, minConf, prov, apiKey, hora);
+                        rsi, atrTks, volRat, extAtr, adxV, vwapTks,
+                        minConf, prov, apiKey, hora);
                 }
                 catch (Exception ex)
                 {
@@ -712,6 +717,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 {
                     int bAgo = Math.Max(0, CurrentBar - barNum);
                     RemoveDrawObject(waitTag);
+                    LogDecisionIA(tsLog, instr, direction, approvedCap, confCap, reasonCap,
+                                  closeP, barsCol, cwTicks, rsi, atrTks, volRat, extAtr, adxV, vwapTks, sesLog);
                     if (approvedCap)
                     {
                         _lastAIDecision = $"✓ {direction} {confCap * 100:F0}%";
@@ -757,10 +764,11 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                         if (logRej && !string.IsNullOrEmpty(logPath))
                         {
+                            var ci = CultureInfo.InvariantCulture;
                             string line =
                                 $"{tsLog},{instr},{direction},CloudPullback,IA," +
-                                $"{barsCol},{cwTicks:F1},{rsi:F1},{sesLog}," +
-                                $"\"conf={confCap:P0} {reasonCap.Replace("\"", "'")}\"\n";
+                                $"{barsCol},{cwTicks.ToString("F1", ci)},{rsi.ToString("F1", ci)},{sesLog}," +
+                                $"\"conf={(confCap * 100).ToString("F0", ci)}% {reasonCap.Replace("\"", "'")}\"\n";
                             lock (_logLock)
                                 try { System.IO.File.AppendAllText(logPath, line); } catch { }
                         }
@@ -772,35 +780,43 @@ namespace NinjaTrader.NinjaScript.Indicators
         private static async Task<(bool Approved, double Confidence, string Reason)>
             ValidarConIAAsync(
                 string direction, string instrument,
-                double close, double high, double low,
+                double open, double close, double high, double low,
                 double triggerLine, double smoothLine,
                 double cloudWidthTicks, int barsInColor,
                 double rsi, double atrTicks, double volumeRatio,
+                double extensionAtr, double adx, double vwapDistTicks,
                 double minConfidence, string provider, string apiKey,
                 TimeSpan timeOfDay)
         {
             // Clasificar sesión para dar contexto al AI
             double h = timeOfDay.TotalHours;
-            string sesion = h >= 9.5  && h <= 11.5 ? "apertura-NY (alta volatilidad)"
-                          : h >= 14.0 && h <= 15.5 ? "tarde-NY (momentum claro)"
-                          : h >= 11.5 && h <= 14.0 ? "mediodia-bajo-volumen"
-                          : "fuera-horario-principal";
+            // Etiqueta de sesión neutra: el modelo recibe la hora, no un juicio
+            string sesion = h >= 9.5  && h < 11.5 ? "apertura-NY"
+                          : h >= 11.5 && h < 14.0 ? "mediodia-NY"
+                          : h >= 14.0 && h <= 16.0 ? "tarde-NY"
+                          : "fuera-RTH";
 
-            // Fuerza relativa de la vela de rechazo: rango vs cuerpo
+            // Vela de rechazo medida de verdad (con la apertura):
+            // mecha de rechazo = la del lado del toque (inferior en LONG, superior en SHORT)
+            bool   isLong = direction == "LONG";
             double rango  = high - low;
-            double cuerpo = Math.Abs(close - (high + low + close) / 3.0) * 3;
-            string calidadVela = rango > 0 && (cuerpo / rango) < 0.4
-                ? "rechazo-fuerte" : "rechazo-debil";
+            double cuerpoPct = rango > 0 ? Math.Abs(close - open) / rango : 0;
+            double mechaPct  = rango > 0
+                ? (isLong ? Math.Min(open, close) - low : high - Math.Max(open, close)) / rango : 0;
+            bool   velaAFavor = isLong ? close >= open : close <= open;
+            var    ci = CultureInfo.InvariantCulture;
 
             const string SYSTEM =
                 "Eres un analista técnico experto en futuros US (NQ, ES, MNQ). " +
                 "Recibes señales CloudPullback donde el CÓDIGO ya verificó: " +
                 "precio tocó el borde de la nube EMA y cerró dentro de la tendencia, " +
                 "con mínimo de barras en color requeridas. " +
-                "TU JUICIO añade valor en: calidad real de la vela de rechazo, " +
-                "contexto de sesión (evitar señales en baja liquidez), " +
-                "RSI en zona neutra (35-65), volumen >= 0.8x promedio. " +
-                "Rechaza solo si hay razón técnica clara. No repitas lo que el código ya filtró. " +
+                "TU JUICIO añade valor en: calidad real de la vela de rechazo (mecha_rechazo_pct alta y " +
+                "vela a favor = rechazo fuerte), extensión respecto a la nube (extension_atr > 0.75 = tarde), " +
+                "fuerza de tendencia (adx), RSI y volumen relativo. " +
+                "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
+                "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
+                "confidence = tu confianza en que la señal es buena (0 = mala, 1 = excelente). " +
                 "Responde ÚNICAMENTE con JSON exacto: " +
                 "{\"approved\":true/false,\"confidence\":0.0-1.0,\"reason\":\"máx 6 palabras\"}";
 
@@ -808,15 +824,18 @@ namespace NinjaTrader.NinjaScript.Indicators
                 $"\"instrument\":\"{JEsc(instrument)}\"," +
                 $"\"direction\":\"{direction}\"," +
                 $"\"sesion\":\"{sesion}\"," +
-                $"\"calidad_vela\":\"{calidadVela}\"," +
-                $"\"cloud_width_ticks\":{cloudWidthTicks:F1}," +
+                $"\"hora\":\"{timeOfDay:hh\\:mm}\"," +
+                $"\"mecha_rechazo_pct\":{(mechaPct * 100).ToString("F0", ci)}," +
+                $"\"cuerpo_pct\":{(cuerpoPct * 100).ToString("F0", ci)}," +
+                $"\"vela_a_favor\":{(velaAFavor ? "true" : "false")}," +
+                $"\"extension_atr\":{extensionAtr.ToString("F2", ci)}," +
+                $"\"adx_14\":{adx.ToString("F1", ci)}," +
+                $"\"dist_vwap_ticks\":{vwapDistTicks.ToString("F0", ci)}," +
+                $"\"cloud_width_ticks\":{cloudWidthTicks.ToString("F1", ci)}," +
                 $"\"bars_in_color\":{barsInColor}," +
-                $"\"rsi_14\":{rsi:F1}," +
-                $"\"atr_ticks\":{atrTicks:F1}," +
-                $"\"volume_ratio\":{volumeRatio:F2}," +
-                $"\"close\":{close:F2}," +
-                $"\"high\":{high:F2}," +
-                $"\"low\":{low:F2}" +
+                $"\"rsi_14\":{rsi.ToString("F1", ci)}," +
+                $"\"atr_ticks\":{atrTicks.ToString("F1", ci)}," +
+                $"\"volume_ratio\":{volumeRatio.ToString("F2", ci)}" +
                 $"}}";
 
             string responseText;
@@ -866,6 +885,35 @@ namespace NinjaTrader.NinjaScript.Indicators
             double c    = parsed["confidence"]?.Value<double>() ?? 0;
             string rsn  = parsed["reason"]?.Value<string>() ?? "";
             return (ok && c >= minConfidence, c, rsn);
+        }
+
+        // ─── Registro de TODAS las decisiones de la IA (para medir si acierta) ─
+        private static void LogDecisionIA(string ts, string instr, string direction, bool approved,
+            double conf, string reason, double close, int barsCol, double cwTicks, double rsi,
+            double atrTks, double volRat, double extAtr, double adx, double vwapTks, string sesion)
+        {
+            try
+            {
+                var    ci   = CultureInfo.InvariantCulture;
+                string path = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    "NinjaTrader 8", $"STC_IA_{DateTime.Today:yyyyMMdd}.csv");
+                string line = string.Join(",", ts, instr, direction, approved ? "1" : "0",
+                    conf.ToString("F2", ci), close.ToString("F2", ci), barsCol.ToString(ci),
+                    cwTicks.ToString("F1", ci), rsi.ToString("F1", ci), atrTks.ToString("F1", ci),
+                    volRat.ToString("F2", ci), extAtr.ToString("F2", ci), adx.ToString("F1", ci),
+                    vwapTks.ToString("F0", ci), sesion,
+                    "\"" + (reason ?? "").Replace("\"", "'") + "\"") + "\n";
+                lock (_logLock)
+                {
+                    if (!System.IO.File.Exists(path))
+                        System.IO.File.WriteAllText(path,
+                            "time,instrument,direction,approved,confidence,close,bars_in_color,cloud_ticks," +
+                            "rsi,atr_ticks,volume_ratio,extension_atr,adx,vwap_dist_ticks,session,reason\n");
+                    System.IO.File.AppendAllText(path, line);
+                }
+            }
+            catch { }
         }
 
         private static string JEsc(string s) =>
