@@ -63,6 +63,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         private StreamWriter   _bfCsv;
         private string         _bfCsvBase;
         private string         _bfDash = "—  desactivado";
+        private string         _bfIA   = "";               // resumen BigFlow para la IA (cultura invariante)
+
+        // ── Validación IA (solo registro: opina, no bloquea) ────────────────
+        private volatile string _iaDash = "—  desactivada";
 
         // Atribución de salida: qué bracket causó el último fill de cierre
         private bool   _tp1Hit;
@@ -191,6 +195,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                 BigFlowExtremeTolTicks  = 4;
                 BigFlowLicenseKey       = "";    // vacío = la del GEX Panel de GammaContext
                 BigFlowLogCsv           = true;
+
+                UseAIValidation         = false;
+                AIApiKey                = "";
+                AIMinConfidence         = 0.60;
                 BigFlowRequireFavor     = false; // true = sin nivel a favor en la nube no hay entrada
                 BigFlowFavorATR         = 0.5;   // "cerca de la nube" = a ≤ 0.5 ATR(50) del borde
 
@@ -580,7 +588,86 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
 
             _dashSignalStatus = $"✓ {direction}  {setupType}  —  ENTRADA";
+            ConsultarIA(direction, setupType, risk);   // solo registro: no retrasa ni bloquea
             EjecutarEntrada(direction, setupType, risk);
+        }
+
+        // ─── Validación IA en modo solo registro ──────────────────────────────
+        // Misma consulta que el indicador SmoothTrendCloud (STCIA): la respuesta
+        // llega en segundo plano y se anota; la entrada se ejecuta igual.
+        private void ConsultarIA(string direction, string setupType, STARiskParameters risk)
+        {
+            if (!UseAIValidation || State != State.Realtime) return;
+            if (string.IsNullOrWhiteSpace(AIApiKey)) { _iaDash = "✗  falta la API Key"; return; }
+
+            bool isLong = direction == "LONG";
+            double stopD  = Math.Abs(Close[0] - risk.StopPrice);
+            double tp1D   = Math.Abs(risk.Target1Price - Close[0]);
+            double smaVol = SMA(Volume, 20)[0];
+            double vwap   = _cloud.CurrentVWAP;
+
+            var d = new STCIA.Datos
+            {
+                Direction   = direction,
+                Setup       = setupType,
+                Instrument  = Instrument?.FullName ?? "Unknown",
+                Open        = Open[0],
+                Close       = Close[0],
+                High        = High[0],
+                Low         = Low[0],
+                Trigger     = _cloud.TriggerValue,
+                Smooth      = _cloud.SmoothValue,
+                CloudTicks  = TickSize > 0 ? _cloud.CloudWidth / TickSize : 0,
+                BarsInColor = _cloud.BarsInCurrentColor,
+                Rsi         = CurrentBar >= 20 ? RSI(Input, 14, 3)[0] : 50.0,
+                AtrTicks    = CurrentBar >= 20 && TickSize > 0 ? ATR(14)[0] / TickSize : 10.0,
+                VolRatio    = smaVol > 0 ? Volume[0] / smaVol : 1.0,
+                ExtAtr      = _mkt != null ? _mkt.ExtensionATR(isLong) : 0,
+                Adx         = _adx != null ? _adx[0] : 0,
+                VwapTicks   = TickSize > 0 && vwap > 0 ? (Close[0] - vwap) / TickSize : 0,
+                StopTicks   = TickSize > 0 ? stopD / TickSize : 0,
+                Tp1R        = stopD > 0 ? tp1D / stopD : TP1Ratio,
+                BigFlow     = _bfIA,
+                Hora        = Time[0].TimeOfDay,
+                PrevHigh    = _cloud.PrevSessionHigh,
+                PrevLow     = _cloud.PrevSessionLow,
+                PrevClose   = _cloud.PrevSessionClose,
+                SesHigh     = _cloud.SessionHigh,
+                SesLow      = _cloud.SessionLow,
+                Speed       = _mkt != null ? _mkt.SpeedRatio : double.NaN,
+                MinConf     = AIMinConfidence,
+                Velas       = STCIA.VelasRecientes(Open, High, Low, Close, CurrentBar, TickSize, 8),
+                TickSz      = TickSize,
+            };
+            double minConf = AIMinConfidence;
+            string apiKey  = AIApiKey;
+            string ts      = Time[0].ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            string ses     = STCIA.SesionNY(d.Hora);
+            string archivo = $"STC_IA_Follower_{DateTime.Today:yyyyMMdd}.csv";
+            string corto   = setupType == "TrendStart" ? "T1" : "T2";
+            _iaDash = $"…  consultando {corto} {direction}";
+
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                bool ok = false; double conf = 0; string why;
+                try
+                {
+                    var r = await STCIA.ValidarAsync(d, minConf, "Claude", apiKey).ConfigureAwait(false);
+                    ok = r.Approved; conf = r.Confidence; why = r.Reason;
+                    _iaDash = $"{(ok ? "✓" : "✗")}  {corto} {direction} {conf * 100:F0}%  {why}  (solo registro)";
+                }
+                catch (Exception ex)
+                {
+                    why = "IA no disponible";
+                    _iaDash = "?  IA no disponible";
+                    NinjaTrader.Code.Output.Process($"[STCFollower IA] {ex.Message}",
+                        NinjaTrader.NinjaScript.PrintTo.OutputTab1);
+                }
+                STCIA.LogDecision(archivo, ts, d, ok, conf, why, ses);
+                NinjaTrader.Code.Output.Process(
+                    $"[STCFollower IA] {ts} {setupType} {direction}: {(ok ? "APRUEBA" : "RECHAZA")} {conf * 100:F0}% — {why} (entrada ejecutada igual)",
+                    NinjaTrader.NinjaScript.PrintTo.OutputTab1);
+            });
         }
 
         // ─── Entrada con brackets nativos NT8 ────────────────────────────────
@@ -989,6 +1076,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         /// <summary>true = la señal puede seguir; false = bloqueada por BigFlow.</summary>
         private bool EvaluarBigFlow(string direction, string setupType, STARiskParameters risk)
         {
+            _bfIA = "";
             if (_bf == null || !_bf.Ok) return true;
             _bf.Sincronizar();
 
@@ -1025,6 +1113,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _bfCsv.Flush();
             }
 
+            var    ic    = CultureInfo.InvariantCulture;
+            _bfIA = (double.IsNaN(lvl) ? "sin nivel en contra"
+                        : (isLong ? "res=" : "sop=") + lvl.ToString("F2", ic) + " espacio=" + room.ToString("F2", ic) +
+                          " (" + ratio.ToString("F2", ic) + "R)") +
+                    (favOk ? "  BF✓ " + (isLong ? "sop=" : "res=") + fav.ToString("F2", ic) : "  sin confirmación");
             string nivel = double.IsNaN(lvl) ? "sin nivel en contra" : $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}×TP1)";
             string conf  = favOk ? $"  BF✓ {(isLong ? "S" : "R")}={fav:F2} en la nube" : "  sin confirmación";
             _bfDash = (UseBigFlowRoomFilter ? (blocked || blockedConf ? "✗  " : "✓  ") : "—  ") + nivel + conf;
@@ -1132,6 +1225,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 $" ADX     : {adxStr}\n"                      +
                 $" Mercado : {mktStr}\n"                      +
                 $" BigFlow : {_bfDash}\n"                      +
+                (UseAIValidation ? $" IA      : {_iaDash}\n" : "") +
                 $" Cooldown: {coolStr}\n"                     +
                 $" Riesgo  : {riskStr}\n"                     +
                 "─────────────────────────────────────────\n" +
@@ -1475,6 +1569,23 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Cercanía del nivel a la nube (× ATR)", Order = 12, GroupName = "10. BigFlow (GammaContext)",
                  Description = "0 = el nivel debe estar dentro de la nube. 0.5 = hasta media ATR(50) por fuera del borde.")]
         public double BigFlowFavorATR { get; set; }
+
+        // 11. Validación IA — sin [NinjaScriptProperty]: no entra en optimización ni plantillas
+        [Display(Name = "Consultar IA en cada entrada (solo registro)", Order = 1, GroupName = "11. Validación IA",
+                 Description = "En tiempo real, cada entrada se envía a Claude (Haiku 5.5) con el mismo prompt del indicador. " +
+                               "La IA NO bloquea ni retrasa la entrada: su opinión se anota en Documentos\\NinjaTrader 8\\STC_IA_Follower_yyyyMMdd.csv " +
+                               "para medir después si sus rechazos habrían evitado pérdidas. En backtest/histórico no se consulta.")]
+        public bool UseAIValidation { get; set; }
+
+        [PasswordPropertyText(true)]
+        [Display(Name = "API Key de Anthropic (Claude)", Order = 2, GroupName = "11. Validación IA",
+                 Description = "Clave de la API de Anthropic (console.anthropic.com).")]
+        public string AIApiKey { get; set; }
+
+        [Range(0.0, 1.0)]
+        [Display(Name = "Confianza mínima IA (0–1)", Order = 3, GroupName = "11. Validación IA",
+                 Description = "Umbral con el que la IA marcaría la entrada como aprobada (se registra; no bloquea).")]
+        public double AIMinConfidence { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]
