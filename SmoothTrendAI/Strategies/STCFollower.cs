@@ -146,6 +146,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 ContratoTP1         = 4;
                 ContratoTP2         = 1;
                 ContratoTP3         = 1;
+                MaxContratosNQ      = 1;   // 2026-12-28: en NQ (mini) operar 1 solo contrato; MNQ sigue con 6
                 TP1Ratio            = 1.0;
                 TP2Ratio            = 2.0;
                 TP3Ratio            = 3.0;
@@ -320,6 +321,21 @@ namespace NinjaTrader.NinjaScript.Strategies
                         Print($"[STCFollower] ⚠ Contratos configurados (TP1={ContratoTP1}+TP2={ContratoTP2}+TP3={ContratoTP3}={totalConfigurado}) " +
                               $"superan MaxContracts={MaxContracts}. Entrando con TP1={_effTp1Qty} TP2={_effTp2Qty} TP3={_effTp3Qty} " +
                               $"(total={_effTp1Qty + _effTp2Qty + _effTp3Qty}) — ajusta el template para que coincida.");
+                    }
+                }
+
+                // ── Tope propio para NQ (mini): misma lógica de recorte, TP1 conserva mínimo 1.
+                _topeInstrumento = EsNQ() && MaxContratosNQ > 0 ? MaxContratosNQ : 0;
+                if (UseFixedContracts && _topeInstrumento > 0)
+                {
+                    int total = _effTp1Qty + _effTp2Qty + _effTp3Qty;
+                    if (total > _topeInstrumento)
+                    {
+                        int exceso = total - _topeInstrumento;
+                        int recorte = Math.Min(_effTp3Qty, exceso); _effTp3Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp2Qty, exceso); _effTp2Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp1Qty - 1, exceso); _effTp1Qty -= recorte;
+                        Print($"[STCFollower] NQ: tope de {_topeInstrumento} contrato(s) → TP1={_effTp1Qty} TP2={_effTp2Qty} TP3={_effTp3Qty}");
                     }
                 }
             }
@@ -741,6 +757,13 @@ namespace NinjaTrader.NinjaScript.Strategies
         // Tres slots: TP1 (2 ctrs, 1:1) + TP2 (2 ctrs, 2:1) + TP3 (resto, 3:1).
         // SetStopLoss + SetProfitTarget se llaman ANTES de EnterLong/Short;
         // NT8 aplica los brackets automáticamente al fill de cada slot.
+        private int _topeInstrumento;   // 0 = sin tope propio del instrumento
+
+        private bool EsNQ()
+        {
+            return string.Equals(Instrument?.MasterInstrument?.Name, "NQ", StringComparison.OrdinalIgnoreCase);
+        }
+
         private void EjecutarEntrada(string direction, string setupType, STARiskParameters risk)
         {
             bool isLong = direction == "LONG";
@@ -755,6 +778,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             else
             {
                 int total = risk.Contracts;
+                if (_topeInstrumento > 0) total = Math.Min(total, _topeInstrumento);
                 if (total <= 1)
                 {
                     tp1Qty = Math.Max(1, total); tp2Qty = 0; tp3Qty = 0;
@@ -1434,6 +1458,11 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Contratos en TP3", Order = 15, GroupName = "3. Riesgo",
                  Description = "Contratos que salen en el tercer objetivo. 0 = sin slot TP3 (operar con 1 o 2 contratos).")]
         public int ContratoTP3 { get; set; }
+
+        [Range(0, 20)]
+        [Display(Name = "Máx. contratos en NQ (mini)", Order = 16, GroupName = "3. Riesgo",
+                 Description = "Solo aplica si el gráfico es NQ. Recorta TP3, luego TP2, dejando TP1. 0 = sin tope (usa la configuración normal). MNQ no se ve afectado.")]
+        public int MaxContratosNQ { get; set; }
 
         // 4. Breakeven
         [NinjaScriptProperty]
