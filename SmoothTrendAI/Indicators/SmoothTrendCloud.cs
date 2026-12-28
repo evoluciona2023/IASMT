@@ -742,14 +742,15 @@ namespace NinjaTrader.NinjaScript.Indicators
         private const string SYSTEM_IA =
             "Eres un analista técnico experto en futuros US (NQ, ES, MNQ). " +
             "Validas señales del indicador SmoothTrendCloud (nube entre dos EMA). Hay dos setups, " +
-            "y el CÓDIGO ya verificó su condición base, horario, filtro de mercado y espacio BigFlow: " +
+            "y el CÓDIGO ya verificó su condición base, horario y extensión respecto a la nube: " +
             "TrendStart = la línea rápida acaba de cruzar la lenta (inicio de tendencia; bars_in_color bajo es normal; " +
             "lo clave es que el cruce tenga fuerza: vela a favor con cuerpo, adx subiendo, volumen, y que no llegue " +
             "ya muy extendido). " +
             "CloudPullback = en tendencia establecida el precio tocó la nube y cerró a favor (lo clave es la calidad " +
             "del rechazo: mecha_rechazo_pct alta y vela a favor = rechazo fuerte). " +
-            "En ambos: extension_atr > 0.75 = entrada tardía; stop_ticks es el riesgo; bigflow describe el nivel de " +
-            "operaciones grandes en contra (espacio en R) y si hay uno a favor (BF✓). " +
+            "En ambos: extension_atr > 0.75 = entrada tardía; stop_ticks es el riesgo. " +
+            "bigflow es solo contexto (no se filtró): nivel de operaciones grandes en contra con su espacio en R y si hay " +
+            "uno a favor (BF✓); en los datos el precio suele atravesar esos niveles, así que no rechaces solo por él. " +
             "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
             "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
             "confidence = tu confianza en que la señal es buena, de 0.0 (mala) a 1.0 (excelente). " +
