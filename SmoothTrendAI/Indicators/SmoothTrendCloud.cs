@@ -83,7 +83,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         private const int MAX_VISIBLE_SIGNALS = 2;
 
         // ─── Validación IA ─────────────────────────────────────────────────
-        private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
         private bool   _isRealtime;
         private string _lastAIDecision = "—";
         private string _lastSignalTime = "—";
@@ -105,6 +105,10 @@ namespace NinjaTrader.NinjaScript.Indicators
         private double   _vwapDenom;
         private DateTime _vwapDate    = DateTime.MinValue;
         private double   _currentVWAP;
+
+        // ─── Niveles de sesión (para la IA): día anterior y sesión actual ──
+        private double _sesHigh = double.NaN, _sesLow = double.NaN, _sesClose = double.NaN;
+        private double _prevHigh = double.NaN, _prevLow = double.NaN, _prevClose = double.NaN;
 
         // ─── Contador de señales por sesión ───────────────────────────────
         private int      _senalesHoy;
@@ -145,6 +149,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 AIProvider              = "Claude";
                 AIApiKey                = "";
                 AIMinConfidence         = 0.60;
+                AIShowOnError           = true;
                 EnableAlerts            = true;
                 ShowDashboard           = true;
                 UseM15Confluence        = false;
@@ -237,6 +242,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _vwapNumer          = 0;
                 _vwapDenom          = 0;
                 _vwapDate           = DateTime.MinValue;
+                _sesHigh = _sesLow = _sesClose = double.NaN;
+                _prevHigh = _prevLow = _prevClose = double.NaN;
                 _currentVWAP        = 0;
                 _senalesHoy         = 0;
                 _fechaContador      = DateTime.MinValue;
@@ -279,20 +286,7 @@ namespace NinjaTrader.NinjaScript.Indicators
             // Ejecutar acciones de dibujo pendientes del callback async de IA.
             // Cada lambda coloca objetos en barras históricas (bAgo > 0), por eso
             // es necesario ForceRefresh() para que NT8 repinte esas posiciones.
-            bool _hadPending = false;
-            Action pendingDraw;
-            while (_pendingDraws.TryDequeue(out pendingDraw))
-            {
-                try   { pendingDraw?.Invoke(); }
-                catch (Exception ex)
-                {
-                    NinjaTrader.Code.Output.Process(
-                        $"[STC] Error draw pendiente: {ex.Message}",
-                        NinjaTrader.NinjaScript.PrintTo.OutputTab1);
-                }
-                _hadPending = true;
-            }
-            if (_hadPending) ForceRefresh();
+            DrenarPendientes();
 
             if (CurrentBar < Math.Max(TriggerPeriod, SmoothPeriod) + 1)
                 return;
@@ -318,7 +312,15 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _vwapNumer = 0;
                 _vwapDenom = 0;
                 _vwapDate  = sesionFecha;
+                if (!double.IsNaN(_sesHigh))
+                {
+                    _prevHigh = _sesHigh; _prevLow = _sesLow; _prevClose = _sesClose;
+                }
+                _sesHigh = _sesLow = _sesClose = double.NaN;
             }
+            _sesHigh  = double.IsNaN(_sesHigh) ? High[0] : Math.Max(_sesHigh, High[0]);
+            _sesLow   = double.IsNaN(_sesLow)  ? Low[0]  : Math.Min(_sesLow,  Low[0]);
+            _sesClose = Close[0];
             double tp = (High[0] + Low[0] + Close[0]) / 3.0;
             _vwapNumer  += tp * Volume[0];
             _vwapDenom  += Volume[0];
@@ -499,7 +501,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         // STCFollower con TP1Ratio=1.0: 1.0 = el nivel debe estar a ≥ 1R.
         private bool BigFlowBloquea(string direction, string setupType)
         {
-            if (_bf == null || !_bf.Ok) return false;
+            if (_bf == null || !_bf.Ok) { _bfResumen = ""; return false; }
             _bf.Sincronizar();
 
             bool   isLong = direction == "LONG";
@@ -512,13 +514,14 @@ namespace NinjaTrader.NinjaScript.Indicators
             double atrL  = _mktFilter != null && _mktFilter.AtrLong > 0 ? _mktFilter.AtrLong : ATR(14)[0];
             double fav   = _bf.NivelAFavor(isLong, Close[0], top, bot, atrL * BigFlowFavorATR);
             bool   favOk = !double.IsNaN(fav);
-            string conf  = favOk ? $"  BF✓ {(isLong ? "S" : "R")}={fav:F2}" : "  sin confirmación";
+            string conf  = favOk ? "  BF✓ " + (isLong ? "sop=" : "res=") + fav.ToString("F2", Inv) : "  sin confirmación";
 
             if (!double.IsNaN(lvl) && stopD > 0)
             {
                 double room  = Math.Abs(lvl - Close[0]);
                 double ratio = room / stopD;
-                _bfResumen = $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}R)" + conf;
+                _bfResumen = (isLong ? "res=" : "sop=") + lvl.ToString("F2", Inv) + " espacio=" +
+                             room.ToString("F2", Inv) + " (" + ratio.ToString("F2", Inv) + "R)" + conf;
                 if (BigFlowBlockRoom && ratio < BigFlowRoomRisk)
                 {
                     LogRechazada(direction, setupType, "BIGFLOW",
@@ -634,6 +637,15 @@ namespace NinjaTrader.NinjaScript.Indicators
                 Tp1R        = LevelTP1Ratio,
                 BigFlow     = UseBigFlowFilter ? _bfResumen : "",
                 Hora        = Time[0].TimeOfDay,
+                PrevHigh    = _prevHigh,
+                PrevLow     = _prevLow,
+                PrevClose   = _prevClose,
+                SesHigh     = _sesHigh,
+                SesLow      = _sesLow,
+                Speed       = _mktFilter != null ? _mktFilter.SpeedRatio : double.NaN,
+                MinConf     = AIMinConfidence,
+                Velas       = VelasRecientes(8),
+                TickSz      = TickSize,
             };
             double smaVol = SMA(Volume, 20)[0];
             d.VolRatio    = smaVol > 0 ? Volume[0] / smaVol : 1.0;
@@ -643,6 +655,7 @@ namespace NinjaTrader.NinjaScript.Indicators
             string apiKey  = AIApiKey;
             double tickSz  = TickSize;
             bool   alerts  = EnableAlerts;
+            bool   failOpen = AIShowOnError;
             bool   logRej  = LogRejectedSignals;
             string logPath = _rejectedLogPath;
             string tsLog   = Time[0].ToString("yyyy-MM-dd HH:mm:ss");
@@ -653,6 +666,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 bool   approved = false;
                 double conf     = 0;
                 string reason   = "";
+                bool   iaError  = false;
                 try
                 {
                     (approved, conf, reason) = await ValidarConIAAsync(d, minConf, prov, apiKey)
@@ -660,7 +674,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 catch (Exception ex)
                 {
-                    reason = "error IA";
+                    reason  = "IA no disponible";
+                    iaError = true;
                     NinjaTrader.Code.Output.Process(
                         $"[SmoothTrendCloud IA] {ex.Message}",
                         NinjaTrader.NinjaScript.PrintTo.OutputTab1);
@@ -672,6 +687,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 bool   approvedCap = approved;
                 double confCap     = conf;
                 string reasonCap   = reason;
+                bool   errorCap    = iaError;
                 _pendingDraws.Enqueue(() =>
                 {
                     int bAgo = Math.Max(0, CurrentBar - barNum);
@@ -680,7 +696,23 @@ namespace NinjaTrader.NinjaScript.Indicators
                     double txtY = price + (isLong ? -tickSz * 12 : tickSz * 12);
                     string corto = isT1 ? "T1" : "T2";
 
-                    if (approvedCap)
+                    if (errorCap && failOpen)
+                    {
+                        // La IA falló (timeout, red, clave, saturación): no perder la señal.
+                        _lastAIDecision = $"? {corto} {direction} IA no disponible";
+                        if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, bAgo, price, arrowBr);
+                        else        Draw.ArrowDown(this, arrowTag, autoSc, bAgo, price, arrowBr);
+                        Draw.Text(this, textTag, "IA no disponible\nseñal sin validar", bAgo, txtY, Brushes.Gold);
+                        var fTags = new List<string> { arrowTag, textTag };
+                        if (showLvls)
+                            fTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, bAgo));
+                        RegisterSignal(fTags);
+                        if (alerts)
+                            Alert($"STC_AIERR_{setupType}_{direction}_{barNum}", Priority.High,
+                                  $"{setupTxt} {direction} — IA no disponible, señal SIN validar",
+                                  sound, 30, alertBr, Brushes.Black);
+                    }
+                    else if (approvedCap)
                     {
                         _lastAIDecision = $"✓ {corto} {direction} {confCap * 100:F0}%";
                         if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, bAgo, price, aiBr);
@@ -710,13 +742,36 @@ namespace NinjaTrader.NinjaScript.Indicators
                             string line =
                                 $"{tsLog},{d.Instrument},{direction},{setupType},IA," +
                                 $"{d.BarsInColor},{d.CloudTicks.ToString("F1", Inv)},{d.Rsi.ToString("F1", Inv)},{sesLog}," +
-                                $"\"conf={(confCap * 100).ToString("F0", Inv)}% {reasonCap.Replace("\"", "'")}\"\n";
+                                $"\"conf={(confCap * 100).ToString("F0", Inv)}% {reasonCap.Replace("\"", "'").Replace("\r", "").Replace("\n", " ")}\"\n";
                             lock (_logLock)
                                 try { System.IO.File.AppendAllText(logPath, line); } catch { }
                         }
                     }
                 });
+                // Dibujar ya, sin esperar al cierre de la próxima barra
+                try { TriggerCustomEvent(o => DrenarPendientes(), null); } catch { }
             });
+        }
+
+        // Ejecuta los dibujos que dejó la consulta IA (siempre en el contexto de NT8:
+        // desde OnBarUpdate o desde TriggerCustomEvent). Cada lambda coloca objetos en
+        // barras ya pasadas (bAgo > 0), por eso ForceRefresh() para repintar.
+        private void DrenarPendientes()
+        {
+            bool hubo = false;
+            Action pendiente;
+            while (_pendingDraws.TryDequeue(out pendiente))
+            {
+                try   { pendiente?.Invoke(); }
+                catch (Exception ex)
+                {
+                    NinjaTrader.Code.Output.Process(
+                        $"[STC] Error draw pendiente: {ex.Message}",
+                        NinjaTrader.NinjaScript.PrintTo.OutputTab1);
+                }
+                hubo = true;
+            }
+            if (hubo) ForceRefresh();
         }
 
         // Datos de la barra de señal que viajan al hilo de la consulta IA
@@ -726,7 +781,30 @@ namespace NinjaTrader.NinjaScript.Indicators
             public double   Open, Close, High, Low, Trigger, Smooth, CloudTicks;
             public int      BarsInColor;
             public double   Rsi, AtrTicks, VolRatio, ExtAtr, Adx, VwapTicks, StopTicks, Tp1R;
+            public double   PrevHigh, PrevLow, PrevClose, SesHigh, SesLow, Speed, MinConf;
+            public string   Velas;
+            public double   TickSz;
             public TimeSpan Hora;
+        }
+
+        // Últimas n velas cerradas ANTES de la señal, de la más vieja a la más nueva,
+        // como [apertura, máximo, mínimo, cierre] en ticks relativos al cierre de la señal.
+        private string VelasRecientes(int n)
+        {
+            if (TickSize <= 0) return "[]";
+            int k = Math.Min(n, CurrentBar);
+            var sb = new StringBuilder("[");
+            for (int i = k; i >= 1; i--)
+            {
+                double c0 = Close[0];
+                sb.Append('[')
+                  .Append(((Open[i]  - c0) / TickSize).ToString("F0", Inv)).Append(',')
+                  .Append(((High[i]  - c0) / TickSize).ToString("F0", Inv)).Append(',')
+                  .Append(((Low[i]   - c0) / TickSize).ToString("F0", Inv)).Append(',')
+                  .Append(((Close[i] - c0) / TickSize).ToString("F0", Inv)).Append(']');
+                if (i > 1) sb.Append(',');
+            }
+            return sb.Append(']').ToString();
         }
 
         // Etiqueta de sesión neutra: el modelo recibe la hora, no un juicio
@@ -748,12 +826,23 @@ namespace NinjaTrader.NinjaScript.Indicators
             "ya muy extendido). " +
             "CloudPullback = en tendencia establecida el precio tocó la nube y cerró a favor (lo clave es la calidad " +
             "del rechazo: mecha_rechazo_pct alta y vela a favor = rechazo fuerte). " +
+            "mecha_rechazo_pct solo es relevante en CloudPullback; en TrendStart ignórala y mira cuerpo_pct y vela_a_favor. " +
             "En ambos: extension_atr > 0.75 = entrada tardía; stop_ticks es el riesgo. " +
+            "niveles_r = distancia con signo, en múltiplos del riesgo, desde la entrada hasta el máximo/mínimo/cierre del " +
+            "día anterior y el máximo/mínimo de la sesión actual (positivo = por encima; null = sin dato): un nivel " +
+            "relevante a menos de tp1_r en la dirección de la operación es un obstáculo; romperlo a favor es una ventaja. " +
+            "ultimas_velas = las 8 velas previas, de la más vieja a la más nueva, como [apertura, máximo, mínimo, cierre] " +
+            "en ticks respecto al cierre de la señal: úsalas para ver si viene un impulso limpio o un rango/serrucho. " +
+            "velocidad_barras = rapidez con que se forman las barras ahora frente a lo normal (1 = normal, >2 = muy " +
+            "rápido/volátil, <0.5 = mercado lento). " +
             "bigflow es solo contexto (no se filtró): nivel de operaciones grandes en contra con su espacio en R y si hay " +
             "uno a favor (BF✓); en los datos el precio suele atravesar esos niveles, así que no rechaces solo por él. " +
             "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
             "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
-            "confidence = tu confianza en que la señal es buena, de 0.0 (mala) a 1.0 (excelente). " +
+            "confidence = probabilidad de que la operación llegue al TP1 antes que al stop, de 0.0 a 1.0. " +
+            "Referencia: el sistema sin filtrar acierta cerca del 50 % a 1R, así que 0.5 = señal promedio. " +
+            "La señal solo se toma si approved es true Y confidence >= umbral_confianza; sé coherente: si apruebas, " +
+            "que confidence alcance el umbral, y si no lo alcanza, approved = false. " +
             "reason = máximo 6 palabras. " +
             "Responde ÚNICAMENTE con JSON exacto: " +
             "{\"approved\":true/false,\"confidence\":0.0-1.0,\"reason\":\"máx 6 palabras\"}";
@@ -799,7 +888,14 @@ namespace NinjaTrader.NinjaScript.Indicators
                 $"\"volume_ratio\":{d.VolRatio.ToString("F2", ci)}," +
                 $"\"stop_ticks\":{d.StopTicks.ToString("F0", ci)}," +
                 $"\"tp1_r\":{d.Tp1R.ToString("F2", ci)}," +
-                $"\"bigflow\":\"{JEsc(string.IsNullOrEmpty(d.BigFlow) ? "sin datos" : d.BigFlow)}\"" +
+                $"\"bigflow\":\"{JEsc(string.IsNullOrEmpty(d.BigFlow) ? "sin datos" : d.BigFlow)}\"," +
+                "\"niveles_r\":{" +
+                $"\"max_ayer\":{NivelR(d.PrevHigh, d)},\"min_ayer\":{NivelR(d.PrevLow, d)}," +
+                $"\"cierre_ayer\":{NivelR(d.PrevClose, d)}," +
+                $"\"max_sesion\":{NivelR(d.SesHigh, d)},\"min_sesion\":{NivelR(d.SesLow, d)}}}," +
+                $"\"ultimas_velas\":{d.Velas ?? "[]"}," +
+                $"\"velocidad_barras\":{(double.IsNaN(d.Speed) || double.IsInfinity(d.Speed) ? "null" : d.Speed.ToString("F2", ci))}," +
+                $"\"umbral_confianza\":{d.MinConf.ToString("F2", ci)}" +
                 "}";
 
             string responseText;
@@ -823,10 +919,14 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                 var resp = await _http.SendAsync(req).ConfigureAwait(false);
                 var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                var root = JObject.Parse(json);
                 if (!resp.IsSuccessStatusCode)
-                    throw new Exception($"HTTP {(int)resp.StatusCode}: " +
-                                        (root["error"]?["message"]?.ToString() ?? json));
+                {
+                    string msg = json;
+                    try { msg = JObject.Parse(json)["error"]?["message"]?.ToString() ?? json; } catch { }
+                    if (msg.Length > 200) msg = msg.Substring(0, 200);
+                    throw new Exception($"HTTP {(int)resp.StatusCode}: {msg}");
+                }
+                var root = JObject.Parse(json);
 
                 string stop = root["stop_reason"]?.ToString() ?? "";
                 if (stop == "refusal")
@@ -840,7 +940,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 if (blocks != null)
                     foreach (var b in blocks)
                         if (b["type"]?.ToString() == "text")
-                            responseText += b["text"]?.ToString() ?? "";
+                            responseText = b["text"]?.ToString() ?? "";
             }
             else // OpenAI
             {
@@ -875,6 +975,14 @@ namespace NinjaTrader.NinjaScript.Indicators
             return (ok && c >= minConfidence, c, rsn);
         }
 
+        // Distancia con signo (en R) desde la entrada hasta un nivel; "null" si no hay dato
+        private static string NivelR(double nivel, DatosIA d)
+        {
+            double riesgo = d.StopTicks * d.TickSz;
+            if (double.IsNaN(nivel) || riesgo <= 0) return "null";
+            return ((nivel - d.Close) / riesgo).ToString("F2", CultureInfo.InvariantCulture);
+        }
+
         // ─── Registro de TODAS las decisiones de la IA (para medir si acierta) ─
         // Archivo _v2: agrega setup, stop y BigFlow (el formato anterior no los tenía).
         private static void LogDecisionIA(string ts, DatosIA d, bool approved,
@@ -892,7 +1000,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     d.AtrTicks.ToString("F1", ci), d.VolRatio.ToString("F2", ci), d.ExtAtr.ToString("F2", ci),
                     d.Adx.ToString("F1", ci), d.VwapTicks.ToString("F0", ci), sesion,
                     "\"" + (d.BigFlow ?? "").Replace("\"", "'") + "\"",
-                    "\"" + (reason ?? "").Replace("\"", "'") + "\"") + "\n";
+                    "\"" + (reason ?? "").Replace("\"", "'").Replace("\r", "").Replace("\n", " ") + "\"") + "\n";
                 lock (_logLock)
                 {
                     if (!System.IO.File.Exists(path))
@@ -1172,6 +1280,11 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "Umbral mínimo de confianza para mostrar la señal como aprobada (0.60 = 60%)",
                  Order = 5, GroupName = "3. Validación IA")]
         public double AIMinConfidence { get; set; }
+
+        [Display(Name = "Mostrar señal si la IA falla",
+                 Description = "Si la consulta falla (timeout, red, clave, saturación) dibuja la señal igual, marcada 'IA no disponible'. Apagado = la señal se pierde.",
+                 Order = 20, GroupName = "3. Validación IA")]
+        public bool AIShowOnError { get; set; }
 
         [NinjaScriptProperty]
         [Display(Name = "Activar alertas de sonido",
