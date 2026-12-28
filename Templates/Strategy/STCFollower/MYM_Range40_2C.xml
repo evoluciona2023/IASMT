@@ -244,11 +244,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">4</Max>
-        <Min xsi:type="xsd:int">4</Min>
+        <Max xsi:type="xsd:int">2</Max>
+        <Min xsi:type="xsd:int">2</Min>
         <Name>MaxDailyTrades</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>4</ValueSerializable>
+        <ValueSerializable>2</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -525,6 +525,24 @@
         <Increment>1</Increment>
         <Max xsi:type="xsd:boolean">true</Max>
         <Min xsi:type="xsd:boolean">true</Min>
+        <Name>UseDayDirection</Name>
+        <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>True</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:double">0.5</Max>
+        <Min xsi:type="xsd:double">0.5</Min>
+        <Name>DayDirectionATR</Name>
+        <ParameterTypeSerializable>System.Double, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>0,5</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:boolean">true</Max>
+        <Min xsi:type="xsd:boolean">true</Min>
         <Name>UseBigFlow</Name>
         <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
         <ValueSerializable>True</ValueSerializable>
@@ -697,7 +715,7 @@
       <BreakEvenPoints>0</BreakEvenPoints>
       <BreakEvenLockTicks>3</BreakEvenLockTicks>
       <MaxDailyLossPct>0.015</MaxDailyLossPct>
-      <MaxDailyTrades>4</MaxDailyTrades>
+      <MaxDailyTrades>2</MaxDailyTrades>
       <MaxConsecLosses>2</MaxConsecLosses>
       <MaxWeeklyTrades>30</MaxWeeklyTrades>
       <MaxWeeklyLossPct>0.05</MaxWeeklyLossPct>
@@ -728,6 +746,8 @@
       <VolSpikeMax>3</VolSpikeMax>
       <UseExtensionFilter>true</UseExtensionFilter>
       <MaxExtensionATR>0.75</MaxExtensionATR>
+      <UseDayDirection>true</UseDayDirection>
+      <DayDirectionATR>0.5</DayDirectionATR>
       <UseBigFlow>true</UseBigFlow>
       <UseBigFlowRoomFilter>false</UseBigFlowRoomFilter>
       <BigFlowRoomFactor>1</BigFlowRoomFactor>

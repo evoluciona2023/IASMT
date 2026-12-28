@@ -93,6 +93,8 @@ namespace NinjaTrader.NinjaScript.Strategies
         private double _priorDayHigh = double.MaxValue;
         private double _priorDayLow  = double.MinValue;
         private double _currentDayHigh;
+        private double   _rthOpen = double.NaN;      // apertura de las 9:30 (sesión regular)
+        private DateTime _rthDate = DateTime.MinValue;
         private double _currentDayLow;
 
         // Tasa de barras (rolling 60 min)
@@ -154,7 +156,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 // Límites diarios y semanales
                 MaxDailyLossPct  = 0.015;
-                MaxDailyTrades   = 4;
+                MaxDailyTrades   = 2;   // 2026-12-28: con la regla del día, 2/día mejoró ambos periodos simulados
                 MaxConsecLosses  = 2;
                 MaxWeeklyTrades  = 30;
                 MaxWeeklyLossPct = 0.05;
@@ -181,6 +183,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 VolSpikeMax         = 3.0;   // ATR5/ATR50 o velocidad de barras 5/50 > 3× = spike
                 UseExtensionFilter  = true;
                 MaxExtensionATR     = 0.75;  // cierre a >0.75 ATR del borde de la nube = extendido
+
+                // A favor del día (2026-12-28): largos solo por encima de la apertura de las 9:30,
+                // cortos solo por debajo, con margen en ATR(14). En la simulación jun–dic redujo
+                // las pérdidas en los dos periodos (ajuste y prueba).
+                UseDayDirection     = true;
+                DayDirectionATR     = 0.5;
 
                 // BigFlow (GammaContext v1.5) — encendido por decisión del usuario (2026-12-17),
                 // aún sin validar con Tick Replay. Sin GammaContext/licencia o sin datos
@@ -353,6 +361,13 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             // ── Condiciones de mercado: actualizar en TODAS las barras (también
             // históricas) para que los buffers estén calientes al pasar a realtime.
+            // ── Apertura de la sesión regular (9:30), en todas las barras ─────
+            if (Time[0].Date != _rthDate && Time[0].TimeOfDay >= new TimeSpan(9, 30, 0))
+            {
+                _rthOpen = Open[0];
+                _rthDate = Time[0].Date;
+            }
+
             if (_cloud != null && _cloud.TriggerValue > 0)
                 _mkt.Update(Time[0], High[0], Low[0], Close[0], _cloud.TriggerValue, _cloud.SmoothValue);
 
@@ -486,6 +501,20 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
+            // ── A favor del día: no operar contra el movimiento desde la apertura 9:30 ──
+            if (UseDayDirection && _rthDate == Time[0].Date && !double.IsNaN(_rthOpen))
+            {
+                double atrD  = ATR(14)[0];
+                double avance = (direction == "LONG" ? 1 : -1) * (Close[0] - _rthOpen);
+                if (avance <= DayDirectionATR * atrD)
+                {
+                    _dashSignalStatus = $"⚠ DÍA  {direction} contra/sin avance desde apertura {_rthOpen:F2}";
+                    Print($"[STC-DIAG] BLOQUEADO Día: {direction} {setupType} cierre={Close[0]:F2} apertura9:30={_rthOpen:F2} " +
+                          $"avance={avance:F2} <= {DayDirectionATR:F2}×ATR({atrD:F2})");
+                    return;
+                }
+            }
+
             // ── Filtro de mercado: rango, volatilidad extrema, precio extendido ──
             string razonMkt;
             if (!_mkt.Permite(direction == "LONG", out razonMkt))
@@ -590,6 +619,17 @@ namespace NinjaTrader.NinjaScript.Strategies
             _dashSignalStatus = $"✓ {direction}  {setupType}  —  ENTRADA";
             ConsultarIA(direction, setupType, risk);   // solo registro: no retrasa ni bloquea
             EjecutarEntrada(direction, setupType, risk);
+        }
+
+        // Texto del tablero para la regla "a favor del día"
+        private string DiaResumen()
+        {
+            if (_rthDate != Time[0].Date || double.IsNaN(_rthOpen)) return "esperando apertura 9:30";
+            double atrD = ATR(14)[0];
+            double dif  = Close[0] - _rthOpen;
+            double marg = DayDirectionATR * atrD;
+            string lado = dif > marg ? "solo LARGOS" : dif < -marg ? "solo CORTOS" : "ninguna (cerca de la apertura)";
+            return $"apertura {_rthOpen:F2}  ({(dif >= 0 ? "+" : "")}{dif:F2})  → {lado}";
         }
 
         // ─── Validación IA en modo solo registro ──────────────────────────────
@@ -1224,6 +1264,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 $" Horario : {timeStr}\n"                     +
                 $" ADX     : {adxStr}\n"                      +
                 $" Mercado : {mktStr}\n"                      +
+                (UseDayDirection ? $" Día     : {DiaResumen()}\n" : "") +
                 $" BigFlow : {_bfDash}\n"                      +
                 (UseAIValidation ? $" IA      : {_iaDash}\n" : "") +
                 $" Cooldown: {coolStr}\n"                     +
@@ -1516,6 +1557,16 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Extensión máxima (× ATR)", Order = 7, GroupName = "9. Condiciones de mercado",
                  Description = "Distancia cierre ↔ borde de la nube en múltiplos del ATR(50). En Range bars 1 ATR ≈ 1 barra.")]
         public double MaxExtensionATR { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Solo a favor del día", Order = 8, GroupName = "9. Condiciones de mercado",
+                 Description = "Largos solo si el precio está por encima de la apertura de las 9:30; cortos solo por debajo.")]
+        public bool UseDayDirection { get; set; }
+
+        [NinjaScriptProperty, Range(0.0, 10.0)]
+        [Display(Name = "Margen a favor del día (× ATR14)", Order = 9, GroupName = "9. Condiciones de mercado",
+                 Description = "Cuánto debe haber avanzado el precio desde la apertura 9:30 en la dirección de la señal. 0 = basta con estar del lado correcto.")]
+        public double DayDirectionATR { get; set; }
 
         // 10. BigFlow (GammaContext v1.5)
         [NinjaScriptProperty]

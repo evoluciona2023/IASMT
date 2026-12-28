@@ -107,6 +107,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         // ─── Niveles de sesión (para la IA): día anterior y sesión actual ──
         private double _sesHigh = double.NaN, _sesLow = double.NaN, _sesClose = double.NaN;
+        private double   _rthOpen = double.NaN;      // apertura de las 9:30
+        private DateTime _rthDate = DateTime.MinValue;
         private double _prevHigh = double.NaN, _prevLow = double.NaN, _prevClose = double.NaN;
 
         // ─── Contador de señales por sesión ───────────────────────────────
@@ -166,6 +168,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ADXMinTrend             = 15;
                 UseMarketFilter         = true;
                 MktMaxExtensionATR      = 0.75;
+                UseDayDirection         = true;    // 2026-12-28: no dibujar señales contra el día
+                DayDirectionATR         = 0.5;
                 UseBigFlowFilter        = true;
                 BigFlowBlockRoom        = false;   // 2026-12-28: solo informa (marca BF✓, dashboard, IA)
                 BigFlowRoomRisk         = 1.0;
@@ -241,6 +245,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _vwapNumer          = 0;
                 _vwapDenom          = 0;
                 _vwapDate           = DateTime.MinValue;
+                _rthDate            = DateTime.MinValue;
+                _rthOpen            = double.NaN;
                 _sesHigh = _sesLow = _sesClose = double.NaN;
                 _prevHigh = _prevLow = _prevClose = double.NaN;
                 _currentVWAP        = 0;
@@ -320,6 +326,11 @@ namespace NinjaTrader.NinjaScript.Indicators
             _sesHigh  = double.IsNaN(_sesHigh) ? High[0] : Math.Max(_sesHigh, High[0]);
             _sesLow   = double.IsNaN(_sesLow)  ? Low[0]  : Math.Min(_sesLow,  Low[0]);
             _sesClose = Close[0];
+            if (Time[0].Date != _rthDate && Time[0].TimeOfDay >= new TimeSpan(9, 30, 0))
+            {
+                _rthOpen = Open[0];
+                _rthDate = Time[0].Date;
+            }
             double tp = (High[0] + Low[0] + Close[0]) / 3.0;
             _vwapNumer  += tp * Volume[0];
             _vwapDenom  += Volume[0];
@@ -491,6 +502,18 @@ namespace NinjaTrader.NinjaScript.Indicators
             {
                 LogRechazada(direction, setupType, razon.Split(' ')[0], razon);
                 return true;
+            }
+            if (UseDayDirection && _rthDate == Time[0].Date && !double.IsNaN(_rthOpen))
+            {
+                double atrD   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
+                double avance = (direction == "LONG" ? 1 : -1) * (Close[0] - _rthOpen);
+                if (avance <= DayDirectionATR * atrD)
+                {
+                    LogRechazada(direction, setupType, "DIA",
+                                 "apertura9:30=" + _rthOpen.ToString("F2", Inv) + " avance=" + avance.ToString("F2", Inv) +
+                                 " <= " + DayDirectionATR.ToString("F2", Inv) + "xATR");
+                    return true;
+                }
             }
             return BigFlowBloquea(direction, setupType);
         }
@@ -774,6 +797,15 @@ namespace NinjaTrader.NinjaScript.Indicators
         }
 
 
+        private string DiaResumen()
+        {
+            if (_rthDate != Time[0].Date || double.IsNaN(_rthOpen)) return "esperando apertura 9:30";
+            double atrD = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
+            double dif  = Close[0] - _rthOpen, marg = DayDirectionATR * atrD;
+            string lado = dif > marg ? "solo LARGOS" : dif < -marg ? "solo CORTOS" : "ninguna";
+            return $"apertura {_rthOpen:F2} ({(dif >= 0 ? "+" : "")}{dif:F2}) → {lado}";
+        }
+
         // ─── Dashboard de estado en el chart ──────────────────────────────
         private void ActualizarDashboard()
         {
@@ -804,6 +836,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 regimenLinea +
                 (UseMarketFilter && _mktFilter != null ? $"Mercado: {_mktFilter.Resumen()}\n" : "") +
                 (UseBigFlowFilter && _bfResumen.Length > 0 ? $"BigFlow: {_bfResumen}\n" : "") +
+                (UseDayDirection ? $"Día  : {DiaResumen()}\n" : "") +
                 $"IA   : {_lastAIDecision}\n" +
                 $"Filtros: {filtros}";
 
@@ -1139,6 +1172,17 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "Distancia del cierre al borde de la nube, en múltiplos del ATR(50). Por encima = precio demasiado alejado",
                  Order = 2, GroupName = "7. Filtro de Mercado")]
         public double MktMaxExtensionATR { get; set; }
+
+        [Display(Name = "Solo a favor del día",
+                 Description = "Largos solo por encima de la apertura de las 9:30, cortos solo por debajo (igual que STCFollower).",
+                 Order = 3, GroupName = "7. Filtro de Mercado")]
+        public bool UseDayDirection { get; set; }
+
+        [Range(0.0, 10.0)]
+        [Display(Name = "Margen a favor del día (× ATR14)",
+                 Description = "Cuánto debe haber avanzado el precio desde la apertura 9:30 en la dirección de la señal.",
+                 Order = 4, GroupName = "7. Filtro de Mercado")]
+        public double DayDirectionATR { get; set; }
 
         // ─── Grupo 8. BigFlow (sin [NinjaScriptProperty] — no altera el factory) ──
         // Solo afecta las flechas/alertas del indicador en el chart. Hospedado en
