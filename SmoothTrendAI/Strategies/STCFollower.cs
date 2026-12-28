@@ -147,6 +147,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 ContratoTP2         = 1;
                 ContratoTP3         = 1;
                 MaxContratosNQ      = 1;   // 2026-12-28: en NQ (mini) operar 1 solo contrato; MNQ sigue con 6
+                MaxDailyLossPctNQ   = 0.03;  // NQ: 1 pérdida ≈ $750 = 1.5% → con 3% caben 2, igual que MNQ
+                MaxWeeklyLossPctNQ  = 0.10;
                 TP1Ratio            = 1.0;
                 TP2Ratio            = 2.0;
                 TP3Ratio            = 3.0;
@@ -326,6 +328,15 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 // ── Tope propio para NQ (mini): misma lógica de recorte, TP1 conserva mínimo 1.
                 _topeInstrumento = EsNQ() && MaxContratosNQ > 0 ? MaxContratosNQ : 0;
+
+                // ── Límites de pérdida propios para NQ (1 NQ = 10 MNQ: con los de MNQ se detendría a la 1ª pérdida)
+                if (EsNQ() && _riskManager != null)
+                {
+                    if (MaxDailyLossPctNQ  > 0) _riskManager.MaxDailyLossPct  = MaxDailyLossPctNQ;
+                    if (MaxWeeklyLossPctNQ > 0) _riskManager.MaxWeeklyLossPct = MaxWeeklyLossPctNQ;
+                    Print($"[STCFollower] NQ: pérdida diaria máx {_riskManager.MaxDailyLossPct:P1} (${AccountCapital * _riskManager.MaxDailyLossPct:F0}), " +
+                          $"semanal {_riskManager.MaxWeeklyLossPct:P1} (${AccountCapital * _riskManager.MaxWeeklyLossPct:F0})");
+                }
                 if (UseFixedContracts && _topeInstrumento > 0)
                 {
                     int total = _effTp1Qty + _effTp2Qty + _effTp3Qty;
@@ -484,7 +495,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                       $"trades={_riskManager.DailyTrades}/{MaxDailyTrades} " +
                       $"pérdidas={_riskManager.ConsecutiveLosses}/{MaxConsecLosses} " +
                       $"PnL=${_riskManager.DailyPnL:F0} " +
-                      $"pérdidaLím=${-(AccountCapital * MaxDailyLossPct):F0}");
+                      $"pérdidaLím=${-(AccountCapital * _riskManager.MaxDailyLossPct):F0}");
                 return;
             }
 
@@ -1501,6 +1512,16 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Pérdida semanal máxima (%)", Order = 5, GroupName = "5. Límites diarios",
                  Description = "Detiene el trading cuando la pérdida semanal supera este % del capital.")]
         public double MaxWeeklyLossPct { get; set; }
+
+        [Range(0, 0.30)]
+        [Display(Name = "Pérdida diaria máxima en NQ (%)", Order = 6, GroupName = "5. Límites diarios",
+                 Description = "Reemplaza la pérdida diaria máxima solo cuando el gráfico es NQ. 0 = usar la normal. MNQ no se ve afectado.")]
+        public double MaxDailyLossPctNQ { get; set; }
+
+        [Range(0, 0.30)]
+        [Display(Name = "Pérdida semanal máxima en NQ (%)", Order = 7, GroupName = "5. Límites diarios",
+                 Description = "Reemplaza la pérdida semanal máxima solo cuando el gráfico es NQ. 0 = usar la normal.")]
+        public double MaxWeeklyLossPctNQ { get; set; }
 
         // 8. Entrada y calidad
         [NinjaScriptProperty]
