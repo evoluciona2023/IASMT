@@ -862,7 +862,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     }
                     else
                     {
-                        _lastAIDecision = $"✗ {corto} {reasonCap}";
+                        _lastAIDecision = $"✗ {corto} {direction} {confCap * 100:F0}%  {reasonCap}  ({Time[bAgo]:HH:mm})";
                         Draw.Text(this, textTag, $"✗ {reasonCap}", bAgo, txtY, Brushes.DimGray);
                         RegisterSignal(new List<string> { textTag });
 
@@ -982,6 +982,10 @@ namespace NinjaTrader.NinjaScript.Indicators
             if (EnableAIValidation)
             {
                 string ia = _lastAIDecision;
+                if (string.IsNullOrWhiteSpace(AIApiKey))
+                    ia = "✗  encendida, pero falta la API Key";
+                else if (ia == "—" || string.IsNullOrWhiteSpace(ia))   // todavía sin consultas: antes salía vacío
+                    ia = $"✓  encendida ({AIProvider}, ≥{AIMinConfidence * 100:F0}%) · esperando señal" + (_isRealtime ? "" : " en tiempo real");
                 STCEstado e = STCPanel.Prefijo(ref ia);
                 _panel.Fila("IA", ia, e == STCEstado.Info ? STCEstado.Neutro : e);
             }

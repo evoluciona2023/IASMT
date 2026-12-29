@@ -71,6 +71,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         // ── Validación IA (solo registro: opina, no bloquea) ────────────────
         private volatile string _iaDash = "—  desactivada";
+        private volatile bool   _iaConsultada;   // hasta la primera consulta el tablero muestra si está encendida
 
         // Atribución de salida: qué bracket causó el último fill de cierre
         private bool   _tp1Hit;
@@ -774,6 +775,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             string archivo = $"STC_IA_Follower_{DateTime.Today:yyyyMMdd}_v2.csv";   // _v2: con columna gamma
             string corto   = setupType == "TrendStart" ? "T1" : "T2";
             _iaDash = $"…  consultando {corto} {direction}";
+            _iaConsultada = true;
 
             System.Threading.Tasks.Task.Run(async () =>
             {
@@ -1433,10 +1435,16 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             if (UseAIValidation)
             {
+                // Antes de la primera consulta el texto inicial decía "desactivada" aunque estuviera encendida
                 string ia = _iaDash ?? "";
+                if (!_iaConsultada)
+                    ia = string.IsNullOrWhiteSpace(AIApiKey) ? "✗  encendida, pero falta la API Key"
+                       : $"✓  encendida (Claude, ≥{AIMinConfidence * 100:F0}%, solo registro) · esperando señal";
                 STCEstado eIa = STCPanel.Prefijo(ref ia);
                 _panel.Fila("IA", ia, eIa == STCEstado.Info ? STCEstado.Neutro : eIa);
             }
+            else
+                _panel.Fila("IA", "apagada (grupo 11. Validación IA)", STCEstado.Neutro);
 
             int  desde  = CurrentBar - _lastSetupBar;
             bool coolOk = SetupCooldownBars == 0 || desde >= SetupCooldownBars;
