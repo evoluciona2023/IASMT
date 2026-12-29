@@ -23,6 +23,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         public sealed class Datos
         {
             public string   Direction, Setup, Instrument, BigFlow;
+            public string   Gamma, GammaMarca;   // contexto GammaContext (JSON) y su marca Γ✓/Γ✗; null = sin datos
             public double   Open, Close, High, Low, Trigger, Smooth, CloudTicks;
             public int      BarsInColor;
             public double   Rsi, AtrTicks, VolRatio, ExtAtr, Adx, VwapTicks, StopTicks, Tp1R;
@@ -83,6 +84,16 @@ namespace NinjaTrader.NinjaScript.Indicators
             "rápido/volátil, <0.5 = mercado lento). " +
             "bigflow es solo contexto (no se filtró): nivel de operaciones grandes en contra con su espacio en R y si hay " +
             "uno a favor (BF✓); en los datos el precio suele atravesar esos niveles, así que no rechaces solo por él. " +
+            "gamma = contexto de opciones de GammaContext en tiempo real (null = sin datos; entonces ignóralo). " +
+            "regimen long gamma = día de rango, los extremos tienden a devolverse: mejor largos cerca del Piso y cortos " +
+            "cerca del Techo, la mitad del rango solo con sesgo claro; short gamma = día de tendencia, favorece seguir " +
+            "rupturas como estas señales; zona gris = convicción baja. dist_flip_pts < 50 = zona ambigua junto al Flip, " +
+            "donde el método recomienda no abrir posiciones. espacio_pts < 50 = poco recorrido hasta el siguiente nivel " +
+            "(Techo, Piso o Freno) en la dirección de la operación; acelerador_delante_pts = nivel que puede acelerar el " +
+            "movimiento a favor. net_dex > +500 favorece largos y < -500 cortos; |net_dex| > 3000 en contra es una " +
+            "alerta fuerte. reglas resume cada pregunta (ok / no / neutro). Este contexto aún no está validado con los " +
+            "resultados de este sistema: úsalo como confirmación o advertencia que sube o baja confidence, no como " +
+            "única razón para rechazar. " +
             "Las barras son de rango fijo: el rango de la vela no informa volatilidad. " +
             "Rechaza solo si hay razón técnica clara en los datos. No repitas lo que el código ya filtró. " +
             "confidence = probabilidad de que la operación llegue al TP1 antes que al stop, de 0.0 a 1.0. " +
@@ -135,6 +146,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 $"\"stop_ticks\":{d.StopTicks.ToString("F0", ci)}," +
                 $"\"tp1_r\":{d.Tp1R.ToString("F2", ci)}," +
                 $"\"bigflow\":\"{JEsc(string.IsNullOrEmpty(d.BigFlow) ? "sin datos" : d.BigFlow)}\"," +
+                $"\"gamma\":{(string.IsNullOrEmpty(d.Gamma) ? "null" : d.Gamma)}," +
                 "\"niveles_r\":{" +
                 $"\"max_ayer\":{NivelR(d.PrevHigh, d)},\"min_ayer\":{NivelR(d.PrevLow, d)}," +
                 $"\"cierre_ayer\":{NivelR(d.PrevClose, d)}," +
@@ -237,7 +249,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         }
 
         // ─── Registro de TODAS las decisiones de la IA (para medir si acierta) ─
-        // Archivo _v2: agrega setup, stop y BigFlow (el formato anterior no los tenía).
+        // Archivo _v3: agrega la columna gamma (Γ✓/Γ✗ + resumen). _v2 = setup, stop y BigFlow.
         /// <param name="archivo">nombre base, p. ej. "STC_IA_{fecha}_v2.csv"; se guarda en Documentos\NinjaTrader 8</param>
         public static void LogDecision(string archivo, string ts, Datos d, bool approved,
             double conf, string reason, string sesion)
@@ -254,6 +266,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     d.AtrTicks.ToString("F1", ci), d.VolRatio.ToString("F2", ci), d.ExtAtr.ToString("F2", ci),
                     d.Adx.ToString("F1", ci), d.VwapTicks.ToString("F0", ci), sesion,
                     "\"" + (d.BigFlow ?? "").Replace("\"", "'") + "\"",
+                    "\"" + (d.GammaMarca ?? "").Replace("\"", "'") + "\"",
                     "\"" + (reason ?? "").Replace("\"", "'").Replace("\r", "").Replace("\n", " ") + "\"") + "\n";
                 lock (_logLock)
                 {
@@ -261,7 +274,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                         System.IO.File.WriteAllText(path,
                             "time,instrument,setup,direction,approved,confidence,close,stop_ticks,bars_in_color," +
                             "cloud_ticks,rsi,atr_ticks,volume_ratio,extension_atr,adx,vwap_dist_ticks,session," +
-                            "bigflow,reason\n");
+                            "bigflow,gamma,reason\n");
                     System.IO.File.AppendAllText(path, line);
                 }
             }

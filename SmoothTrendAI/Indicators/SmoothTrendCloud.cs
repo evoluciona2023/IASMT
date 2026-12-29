@@ -52,6 +52,7 @@ namespace NinjaTrader.NinjaScript.Indicators
     public class SmoothTrendCloud : Indicator
     {
         private STCGexNiveles _gex;   // Techo/Piso de GammaContext (solo en el gráfico)
+        private STCGammaConf  _gammaConf;   // confirmación gamma de la última señal (viaja a la IA)
         // ─── Serie interna para EMA-de-EMA ────────────────────────────────
         private Series<double> _triggerSeries;
         private EMA            _emaOfTrigger;
@@ -193,6 +194,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                 GexDrawLines            = true;
                 GexShowFlip             = true;
                 GexLabelOffsets         = "";
+                GexMarkSignals          = true;    // Γ✓/Γ✗ junto a la flecha + registro, para validar
+                GexBlockSignals         = false;
+                GexFlipPts              = 50;
+                GexEspacioPts           = 50;
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -580,7 +585,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                     return true;
                 }
             }
-            return BigFlowBloquea(direction, setupType);
+            if (BigFlowBloquea(direction, setupType)) return true;
+            return GammaBloquea(direction, setupType);
         }
 
         // ─── BigFlow: ¿hay un nivel de operaciones grandes antes del objetivo? ─
@@ -628,6 +634,33 @@ namespace NinjaTrader.NinjaScript.Indicators
             if (favOk)
                 Draw.Text(this, $"BFok_{CurrentBar}", "BF✓", 0,
                           isLong ? Low[0] - TickSize * 14 : High[0] + TickSize * 14, Brushes.Gold);
+            return false;
+        }
+
+        // ─── GammaContext: las 4 preguntas del curso como confirmación ─────
+        // Solo en tiempo real (el GEX Panel no tiene historial). Marca Γ✓ / Γ✗ junto a
+        // la flecha, registra todo en STC_Gamma_Indicador_yyyyMMdd.csv y deja el
+        // contexto listo para la IA. Bloquear está apagado por defecto (sin validar).
+        private bool GammaBloquea(string direction, string setupType)
+        {
+            _gammaConf = null;
+            if (_gex == null || !_isRealtime) return false;
+            bool isLong = direction == "LONG";
+            STCGammaConf c = STCGexNiveles.Evaluar(_gex.Actualizar(ChartControl), isLong, Close[0], GexFlipPts, GexEspacioPts);
+            _gammaConf = c;
+            bool bloquear = GexBlockSignals && c.Ok && c.Contra > 0;
+            STCGexNiveles.LogCsv($"STC_Gamma_Indicador_{DateTime.Today:yyyyMMdd}.csv", Time[0], Instrument?.FullName ?? "",
+                                 direction, setupType, Close[0], DistanciaStop(isLong, setupType), c, bloquear,
+                                 EnableAIValidation ? "ia" : "sin_ia");
+            if (bloquear)
+            {
+                LogRechazada(direction, setupType, "GAMMA", c.Resumen.Replace(',', ';'));
+                return true;
+            }
+            if (GexMarkSignals && c.Ok)
+                Draw.Text(this, $"GXok_{CurrentBar}", c.Marca, 0,
+                          isLong ? Low[0] - TickSize * 22 : High[0] + TickSize * 22,
+                          c.Contra == 0 ? Brushes.DeepSkyBlue : Brushes.OrangeRed);
             return false;
         }
 
@@ -723,6 +756,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 StopTicks   = TickSize > 0 ? stopD / TickSize : 0,
                 Tp1R        = LevelTP1Ratio,
                 BigFlow     = UseBigFlowFilter ? _bfResumen : "",
+                Gamma       = _gammaConf != null && _gammaConf.Ok ? _gammaConf.Json() : null,
+                GammaMarca  = _gammaConf != null ? _gammaConf.Resumen : "",
                 Hora        = Time[0].TimeOfDay,
                 PrevHigh    = _prevHigh,
                 PrevLow     = _prevLow,
@@ -779,7 +814,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 {
                     int bAgo = Math.Max(0, CurrentBar - barNum);
                     RemoveDrawObject(waitTag);
-                    STCIA.LogDecision($"STC_IA_{DateTime.Today:yyyyMMdd}_v2.csv", tsLog, d, approvedCap, confCap, reasonCap, sesLog);
+                    STCIA.LogDecision($"STC_IA_{DateTime.Today:yyyyMMdd}_v3.csv", tsLog, d, approvedCap, confCap, reasonCap, sesLog);
                     double txtY = price + (isLong ? -tickSz * 12 : tickSz * 12);
                     string corto = isT1 ? "T1" : "T2";
 
@@ -919,6 +954,12 @@ namespace NinjaTrader.NinjaScript.Indicators
                     _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts",
                                 cerca || viejo ? STCEstado.Alerta : STCEstado.Info);
                     _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
+                    if (GexMarkSignals)
+                    {
+                        STCGammaConf cf = STCGexNiveles.Evaluar(g, alcista, pr, GexFlipPts, GexEspacioPts);
+                        _panel.Fila(alcista ? "Γ largo" : "Γ corto", cf.Resumen,
+                                    !cf.Ok ? STCEstado.Neutro : cf.Contra == 0 ? STCEstado.Ok : STCEstado.Bloqueo);
+                    }
                 }
                 else
                     _panel.Fila("Gamma", g.Error ?? "sin datos", STCEstado.Neutro);
@@ -1358,6 +1399,24 @@ namespace NinjaTrader.NinjaScript.Indicators
         // Posición de las etiquetas movidas a mano (se guarda con el workspace)
         [Browsable(false)]
         public string GexLabelOffsets { get; set; }
+
+        [Display(Name = "Marcar confirmación gamma en las señales (Γ✓ / Γ✗)",
+                 Description = "Evalúa en cada señal las 4 preguntas del curso (régimen, distancia al Flip, espacio, sesgo net DEX), marca Γ✓ si ninguna está en contra y Γ✗ si alguna lo está, y lo registra en STC_Gamma_Indicador_yyyyMMdd.csv. Con IA, el contexto se envía también al modelo.",
+                 Order = 5, GroupName = "9. Niveles GammaContext")]
+        public bool GexMarkSignals { get; set; }
+
+        [Display(Name = "Ocultar señales con Γ✗ (filtro)",
+                 Description = "Sin validar: apagado = solo marca y registra.",
+                 Order = 6, GroupName = "9. Niveles GammaContext")]
+        public bool GexBlockSignals { get; set; }
+
+        [Range(0, 500)]
+        [Display(Name = "Zona sin operar alrededor del Flip (pts)", Order = 7, GroupName = "9. Niveles GammaContext")]
+        public double GexFlipPts { get; set; }
+
+        [Range(0, 500)]
+        [Display(Name = "Espacio mínimo hasta el siguiente nivel (pts)", Order = 8, GroupName = "9. Niveles GammaContext")]
+        public double GexEspacioPts { get; set; }
 
         // La línea de parámetros del gráfico mostraba la API Key en claro: solo el nombre.
         public override string DisplayName { get { return Name; } }

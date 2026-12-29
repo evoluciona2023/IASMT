@@ -30,6 +30,10 @@ namespace NinjaTrader.NinjaScript.Indicators
     public sealed class STCGexFoto
     {
         public double Techo = double.NaN, Piso = double.NaN, Flip = double.NaN;
+        // Contexto completo (GEX Panel; con GCIGexLevels solo niveles):
+        public double FlipTodos = double.NaN, Freno = double.NaN, Acelerador = double.NaN;   // Flip de toda la estructura; Freno/Acelerador 0DTE
+        public double NetGex = double.NaN, NetDex = double.NaN;                              // net GEX (Todos, si no 0DTE), net DEX 0DTE
+        public double[] Mc = { double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN };   // MaxChange 0DTE: ahora,1,5,10,15,30 min
         public string Fuente = "", Estado = "", Error, Venc = "";
         public DateTime LeidoUtc, MensajeUtc;   // MensajeUtc = último mensaje del servidor (MinValue = desconocido)
         /// <summary>Segundos desde el último mensaje del servidor; NaN si no se sabe.</summary>
@@ -191,6 +195,20 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 object lm = Campo(snap, "_lastMessageUtc");
                 if (lm is DateTime) r.MensajeUtc = (DateTime)lm;
+
+                r.FlipTodos  = Nivel(snap, "_zeroGammaAll");  if (double.IsNaN(r.FlipTodos)) r.FlipTodos = Nivel(snap, "_zeroGammaZero");
+                r.Freno      = Nivel(snap, "_longWallZero");
+                r.Acelerador = Nivel(snap, "_shortFuelZero");
+                r.NetGex     = Magnitud(snap, "_netGexAll");  if (double.IsNaN(r.NetGex)) r.NetGex = Magnitud(snap, "_netGexZero");
+                r.NetDex     = Magnitud(snap, "_netDexZero");
+                var celdas = Campo(snap, "_maxChangeZero") as Array;
+                if (celdas != null)
+                    for (int k = 0; k < Math.Min(6, celdas.Length); k++)
+                    {
+                        object c = celdas.GetValue(k);
+                        try { if (Convert.ToBoolean(Prop(c, "HasEverBeenSet"))) r.Mc[k] = Convert.ToDouble(Prop(c, "Magnitude"), CultureInfo.InvariantCulture); }
+                        catch { }
+                    }
             };
             object lk = Campo(snap, "_lock");
             if (lk != null) lock (lk) { leer(); } else leer();
@@ -231,6 +249,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                 r.Techo = Nivel(snap, "_callWall");
                 r.Piso  = Nivel(snap, "_putWall");
                 r.Flip  = Nivel(snap, "_gammaFlip");
+                r.FlipTodos  = r.Flip;
+                r.Freno      = Nivel(snap, "_longWall");
+                r.Acelerador = Nivel(snap, "_shortFuel");
                 object lm = Campo(snap, "_lastMessageUtc");
                 if (lm is DateTime) r.MensajeUtc = (DateTime)lm;
             };
@@ -259,6 +280,19 @@ namespace NinjaTrader.NinjaScript.Indicators
             return p != null ? p.GetValue(o, null) : null;
         }
 
+        // GcpMagnitudeValue { Value, HasEverBeenSet } → admite negativos; NaN si nunca llegó
+        private static double Magnitud(object snap, string campo)
+        {
+            object v = Campo(snap, campo);
+            if (v == null) return double.NaN;
+            try
+            {
+                if (!Convert.ToBoolean(Prop(v, "HasEverBeenSet"))) return double.NaN;
+                return Convert.ToDouble(Prop(v, "Value"), CultureInfo.InvariantCulture);
+            }
+            catch { return double.NaN; }
+        }
+
         // GexLevelValue { Value, HasEverBeenSet } → NaN si nunca llegó o no es un precio válido
         private static double Nivel(object snap, string campo)
         {
@@ -272,6 +306,127 @@ namespace NinjaTrader.NinjaScript.Indicators
             }
             catch { return double.NaN; }
         }
+        // ── Confirmación gamma: las 4 preguntas del curso GammaContext ──────
+        // Umbrales del curso (mismas escalas que el panel): zona gris |net GEX| <= 877,
+        // ±50 pts alrededor del Flip = no abrir, < 50 pts de espacio = "sándwich",
+        // net DEX ±500 = sesgo claro, ±3000 = extremo. Sin validar con este sistema:
+        // por defecto solo se marca y se registra.
+        public static STCGammaConf Evaluar(STCGexFoto f, bool largo, double precio,
+                                           double flipPts = 50, double espacioPts = 50, double grisGex = 877, double dexSesgo = 500)
+        {
+            var c = new STCGammaConf { Largo = largo, Precio = precio };
+            if (f == null || !f.Ok || double.IsNaN(precio)) { c.Resumen = f != null ? (f.Error ?? "sin datos") : "sin datos"; return c; }
+            c.Ok = true; c.Foto = f;
+            var inv = CultureInfo.InvariantCulture;
+
+            // 1. Régimen
+            c.NetGex = f.NetGex;
+            if (double.IsNaN(f.NetGex)) { c.RRegimen = "sin dato"; c.Regimen = 0; }
+            else if (Math.Abs(f.NetGex) <= grisGex) { c.Regimen = 0; c.RRegimen = "neutro"; c.TxtRegimen = "zona gris"; }
+            else if (f.NetGex < 0) { c.Regimen = -1; c.RRegimen = "ok"; c.TxtRegimen = "short gamma (tendencia)"; }
+            else
+            {
+                c.Regimen = 1;
+                // long gamma = rango: largos cerca del Piso, cortos cerca del Techo; mitad solo con sesgo
+                if (!double.IsNaN(f.Techo) && !double.IsNaN(f.Piso) && f.Techo > f.Piso)
+                {
+                    c.PosRango = (precio - f.Piso) / (f.Techo - f.Piso);
+                    bool borde = largo ? c.PosRango <= 0.33 : c.PosRango >= 0.67;
+                    bool contra = largo ? c.PosRango >= 0.67 : c.PosRango <= 0.33;
+                    c.Zona = borde ? (largo ? "cerca del Piso" : "cerca del Techo") : contra ? (largo ? "cerca del Techo" : "cerca del Piso") : "mitad del rango";
+                    c.RRegimen = borde ? "ok" : "no";   // mitad: se rescata abajo si hay sesgo a favor
+                }
+                else { c.RRegimen = "neutro"; c.Zona = "sin Techo/Piso"; }
+                c.TxtRegimen = "long gamma (rango), " + c.Zona;
+            }
+
+            // 2. Distancia al Flip (de toda la estructura)
+            double fl = !double.IsNaN(f.FlipTodos) ? f.FlipTodos : f.Flip;
+            if (double.IsNaN(fl)) c.RFlip = "sin dato";
+            else { c.DistFlip = Math.Abs(precio - fl); c.RFlip = c.DistFlip >= flipPts ? "ok" : "no"; }
+
+            // 3. Espacio hasta el obstáculo delante (Techo, Piso o Freno); el Acelerador delante es "gasolina"
+            string[] nom = { "Techo", "Piso", "Freno" };
+            double[] lv  = { f.Techo, f.Piso, f.Freno };
+            c.Espacio = double.NaN;
+            for (int k = 0; k < 3; k++)
+            {
+                if (double.IsNaN(lv[k])) continue;
+                double d = largo ? lv[k] - precio : precio - lv[k];
+                if (d > 0.01 && (double.IsNaN(c.Espacio) || d < c.Espacio)) { c.Espacio = d; c.NivelDelante = nom[k]; }
+            }
+            c.REspacio = double.IsNaN(c.Espacio) ? "ok" : c.Espacio >= espacioPts ? "ok" : "no";
+            if (!double.IsNaN(f.Acelerador))
+            {
+                double d = largo ? f.Acelerador - precio : precio - f.Acelerador;
+                if (d > 0.01) c.AceleradorDelante = d;
+            }
+
+            // 4. Sesgo (net DEX)
+            c.NetDex = f.NetDex;
+            if (double.IsNaN(f.NetDex)) c.RSesgo = "sin dato";
+            else
+            {
+                double a = largo ? f.NetDex : -f.NetDex;
+                c.RSesgo = a >= dexSesgo ? "ok" : a <= -dexSesgo ? "no" : "neutro";
+                c.DexExtremoContra = a <= -3000;
+            }
+            if (c.RRegimen == "no" && c.Zona == "mitad del rango" && c.RSesgo == "ok") c.RRegimen = "ok";   // mitad + sesgo claro = válido (menor calidad)
+
+            // MaxChange (solo contexto): signo de 15 y 30 min respecto de la dirección
+            double m15 = f.Mc[4], m30 = f.Mc[5];
+            if (!double.IsNaN(m15) || !double.IsNaN(m30))
+            {
+                double s15 = double.IsNaN(m15) ? 0 : Math.Sign(m15) * (largo ? 1 : -1), s30 = double.IsNaN(m30) ? 0 : Math.Sign(m30) * (largo ? 1 : -1);
+                c.TxtMc = s15 >= 0 && s30 >= 0 && (s15 + s30) > 0 ? "a favor" : s15 <= 0 && s30 <= 0 && (s15 + s30) < 0 ? "en contra" : "mixto";
+            }
+
+            foreach (string r in new[] { c.RRegimen, c.RFlip, c.REspacio, c.RSesgo })
+            { if (r == "ok") c.Favor++; else if (r == "no") c.Contra++; }
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append(c.Marca).Append("  ")
+              .Append("flip ").Append(double.IsNaN(c.DistFlip) ? "—" : c.DistFlip.ToString("F0", inv)).Append(Simbolo(c.RFlip)).Append(" · ")
+              .Append("espacio ").Append(double.IsNaN(c.Espacio) ? "libre" : c.NivelDelante + " " + c.Espacio.ToString("F0", inv)).Append(Simbolo(c.REspacio)).Append(" · ")
+              .Append("sesgo ").Append(double.IsNaN(c.NetDex) ? "—" : c.NetDex.ToString("F0", inv)).Append(Simbolo(c.RSesgo)).Append(" · ")
+              .Append(string.IsNullOrEmpty(c.TxtRegimen) ? "régimen —" : c.TxtRegimen).Append(Simbolo(c.RRegimen));
+            c.Resumen = sb.ToString();
+            return c;
+        }
+
+        private static string Simbolo(string r) { return r == "ok" ? "✓" : r == "no" ? "✗" : ""; }
+
+        /// <summary>Registro de cada señal con todo el contexto gamma (Documentos\NinjaTrader 8\archivo).</summary>
+        public static void LogCsv(string archivo, DateTime t, string inst, string dir, string setup, double close,
+                                  double stopPts, STCGammaConf c, bool bloqueada, string extra = "")
+        {
+            try
+            {
+                string path = System.IO.Path.Combine(NinjaTrader.Core.Globals.UserDataDir, archivo);
+                var inv = CultureInfo.InvariantCulture;
+                Func<double, string> F = v => double.IsNaN(v) ? "" : v.ToString("F2", inv);
+                STCGexFoto f = c.Foto ?? new STCGexFoto();
+                string linea = string.Join(",", t.ToString("yyyy-MM-dd HH:mm:ss", inv), inst, dir, setup, F(close), F(stopPts),
+                    F(f.Techo), F(f.Piso), F(f.Flip), F(f.FlipTodos), F(f.Freno), F(f.Acelerador), F(f.NetGex), F(f.NetDex),
+                    F(f.Mc[0]), F(f.Mc[1]), F(f.Mc[2]), F(f.Mc[3]), F(f.Mc[4]), F(f.Mc[5]),
+                    c.Regimen.ToString(inv), F(c.PosRango), F(c.DistFlip), F(c.Espacio), c.NivelDelante ?? "", F(c.AceleradorDelante),
+                    c.RRegimen ?? "", c.RFlip ?? "", c.REspacio ?? "", c.RSesgo ?? "", c.DexExtremoContra ? "1" : "0", c.TxtMc ?? "",
+                    c.Favor.ToString(inv), c.Contra.ToString(inv), c.Ok ? (c.Contra == 0 ? "OK" : "CONTRA") : "SIN_DATOS",
+                    bloqueada ? "1" : "0", f.Fuente ?? "", f.Venc ?? "", (c.Ok ? "" : (c.Resumen ?? "")).Replace(',', ';'), extra ?? "");
+                lock (_csvLock)
+                {
+                    if (!System.IO.File.Exists(path))
+                        System.IO.File.WriteAllText(path,
+                            "time,instrument,direction,setup,close,stop_pts,techo,piso,flip,flip_todos,freno,acelerador,net_gex,net_dex," +
+                            "mc_ahora,mc_1m,mc_5m,mc_10m,mc_15m,mc_30m,regimen,pos_rango,dist_flip,espacio,nivel_delante,acelerador_delante," +
+                            "r_regimen,r_flip,r_espacio,r_sesgo,dex_extremo_contra,maxchange,favor,contra,veredicto,bloqueada,fuente,vencimiento,error,extra\n");
+                    System.IO.File.AppendAllText(path, linea + "\n");
+                }
+            }
+            catch { }
+        }
+        private static readonly object _csvLock = new object();
+
         // ── Dibujo (SharpDX, desde OnRender del host) ───────────────────────
         // Cada etiqueta (Techo, Piso, Flip) se puede arrastrar con el mouse; el
         // desplazamiento respecto de su posición automática se guarda en Offsets
@@ -505,6 +660,41 @@ namespace NinjaTrader.NinjaScript.Indicators
                 lock (_rects) { _rects.Clear(); foreach (var kv in nuevos) _rects[kv.Key] = kv.Value; }
                 rt.AntialiasMode = aa;
             }
+        }
+    }
+
+    /// <summary>Resultado de las 4 preguntas del curso para una señal.</summary>
+    public sealed class STCGammaConf
+    {
+        public bool   Ok, Largo, DexExtremoContra;
+        public double Precio, NetGex = double.NaN, NetDex = double.NaN, DistFlip = double.NaN, Espacio = double.NaN,
+                      PosRango = double.NaN, AceleradorDelante = double.NaN;
+        public int    Regimen, Favor, Contra;        // Regimen: +1 long gamma, −1 short gamma, 0 gris/sin dato
+        public string RRegimen, RFlip, REspacio, RSesgo;   // "ok" | "no" | "neutro" | "sin dato"
+        public string NivelDelante = "", Zona = "", TxtRegimen = "", TxtMc = "", Resumen = "";
+        public STCGexFoto Foto;
+        public string Marca { get { return !Ok ? "" : Contra == 0 ? "Γ✓" : "Γ✗"; } }
+
+        /// <summary>Objeto JSON para el prompt de la IA ("null" si no hay datos).</summary>
+        public string Json()
+        {
+            if (!Ok) return "null";
+            var inv = CultureInfo.InvariantCulture;
+            Func<double, string> N = v => double.IsNaN(v) ? "null" : v.ToString("F1", inv);
+            Func<string, string> S = v => "\"" + (v ?? "").Replace("\\", "\\\\").Replace("\"", "'") + "\"";
+            return "{" +
+                "\"regimen\":" + S(Regimen > 0 ? "long gamma" : Regimen < 0 ? "short gamma" : (double.IsNaN(NetGex) ? "sin dato" : "zona gris")) + "," +
+                "\"net_gex\":" + N(NetGex) + "," +
+                "\"zona_rango\":" + S(Zona) + "," +
+                "\"dist_flip_pts\":" + N(DistFlip) + "," +
+                "\"espacio_pts\":" + N(Espacio) + "," +
+                "\"nivel_delante\":" + S(NivelDelante) + "," +
+                "\"acelerador_delante_pts\":" + N(AceleradorDelante) + "," +
+                "\"net_dex\":" + N(NetDex) + "," +
+                "\"maxchange_15_30m\":" + S(TxtMc) + "," +
+                "\"reglas\":{\"regimen\":" + S(RRegimen) + ",\"flip\":" + S(RFlip) + ",\"espacio\":" + S(REspacio) + ",\"sesgo\":" + S(RSesgo) + "}," +
+                "\"veredicto\":" + S(Contra == 0 ? "a favor" : Contra + " regla(s) en contra") +
+                "}";
         }
     }
 }
