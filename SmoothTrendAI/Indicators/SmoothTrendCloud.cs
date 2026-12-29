@@ -77,13 +77,15 @@ namespace NinjaTrader.NinjaScript.Indicators
         private Queue<int> _oldSegmentBars;
         private const int  SEGMENT_LOOKBACK = 300;
 
-        // ─── Historial de señales visibles (flechas + texto IA + niveles) ─
-        // Cada señal se registra como un paquete de tags; solo se conservan
-        // las MAX_VISIBLE_SIGNALS más recientes — al llegar una nueva, el
-        // paquete más viejo se borra completo, sin importar cuántas barras
-        // hayan pasado (reemplaza el criterio anterior basado en barras).
-        private readonly Queue<List<string>> _signalHistory = new Queue<List<string>>();
-        private const int MAX_VISIBLE_SIGNALS = 2;
+        // ─── Historial de señales visibles (flechas + texto IA + niveles + ✗) ─
+        // Cada señal se registra como un paquete de tags con su día de sesión.
+        // Se conservan las MaxSignalesVisibles más recientes y solo las del día:
+        // cuando llega una señal de una sesión nueva se borran las del día anterior.
+        private readonly Queue<KeyValuePair<DateTime, List<string>>> _signalHistory =
+            new Queue<KeyValuePair<DateTime, List<string>>>();
+        // Decisiones de la IA ya registradas: al recargar se redibujan tal como fueron
+        private Dictionary<string, STCIA.Decision> _iaHist = new Dictionary<string, STCIA.Decision>();
+        private SimpleFont _fuenteRech;
 
         // ─── Validación IA ─────────────────────────────────────────────────
         private bool   _isRealtime;
@@ -169,6 +171,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 LevelTP2Ratio           = 4.0;
                 UseTimeFilter           = false;
                 LogRejectedSignals      = true;
+                MaxSignalesVisibles     = 10;
+                MarcarRechazadas        = true;
                 ShowVWAP                = true;
                 TickValue               = 2.0;
                 VWAPSessionResetHour    = 18;
@@ -259,6 +263,12 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _segmentStartBar    = 0;
                 _oldSegmentBars     = new Queue<int>();
                 _signalHistory.Clear();
+                _fuenteRech         = new SimpleFont("Arial", 10);
+                _iaHist             = new Dictionary<string, STCIA.Decision>();
+                if (EnableAIValidation)
+                    foreach (string suf in new[] { "_v2.csv", "_v3.csv" })   // _v2 = antes de la columna gamma
+                        foreach (var kv in STCIA.LeerDecisiones("STC_IA_", suf, 7))
+                            _iaHist[kv.Key] = kv.Value;
                 _isRealtime         = false;
                 _vwapNumer          = 0;
                 _vwapDenom          = 0;
@@ -718,9 +728,45 @@ namespace NinjaTrader.NinjaScript.Indicators
             bool   showLvls = ShowEntryLevels && _isRealtime;
             if (_isRealtime) _lastSignalTime = Time[0].ToString("HH:mm");
 
+            // Con IA, en barras históricas: redibujar lo que la IA decidió en vivo
+            // (queda en STC_IA_yyyyMMdd_v3.csv); si no hay registro, flecha tenue "sin validar".
+            if (EnableAIValidation && !string.IsNullOrEmpty(AIApiKey) && !_isRealtime)
+            {
+                double yTxt = price + (isLong ? -TickSize * 12 : TickSize * 12);
+                string corto = isT1 ? "T1" : "T2";
+                STCIA.Decision dec;
+                if (STCIA.BuscarDecision(_iaHist, Time[0], Instrument?.FullName ?? "Unknown", setupType, direction, out dec)
+                    && dec.Motivo != "IA no disponible")
+                {
+                    if (dec.Aprobada)
+                    {
+                        if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, 0, price, aiBr);
+                        else        Draw.ArrowDown(this, arrowTag, autoSc, 0, price, aiBr);
+                        Draw.Text(this, textTag, $"IA {dec.Conf * 100:F0}%\n{STCIA.Corto(dec.Motivo, 40)}", 0, yTxt, aiBr);
+                        RegisterSignal(new List<string> { arrowTag, textTag });
+                    }
+                    else
+                    {
+                        Draw.Text(this, textTag, false, $"✗ IA {dec.Conf * 100:F0}%  {STCIA.Corto(dec.Motivo, 40)}",
+                                  0, yTxt, 0, Brushes.Gray, _fuenteRech, System.Windows.TextAlignment.Center,
+                                  Brushes.Transparent, Brushes.Transparent, 0);
+                        RegisterSignal(new List<string> { textTag });
+                    }
+                }
+                else
+                {
+                    if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, 0, price, Brushes.DimGray);
+                    else        Draw.ArrowDown(this, arrowTag, autoSc, 0, price, Brushes.DimGray);
+                    Draw.Text(this, textTag, false, $"{corto} sin validar", 0, yTxt, 0, Brushes.DimGray, _fuenteRech,
+                              System.Windows.TextAlignment.Center, Brushes.Transparent, Brushes.Transparent, 0);
+                    RegisterSignal(new List<string> { arrowTag, textTag });
+                }
+                return;
+            }
+
             if (!EnableAIValidation || string.IsNullOrEmpty(AIApiKey) || !_isRealtime)
             {
-                // Sin IA o barra histórica: flecha directa
+                // Sin IA: flecha directa
                 if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, 0, price, arrowBr);
                 else        Draw.ArrowDown(this, arrowTag, autoSc, 0, price, arrowBr);
 
@@ -863,7 +909,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                     else
                     {
                         _lastAIDecision = $"✗ {corto} {direction} {confCap * 100:F0}%  {reasonCap}  ({Time[bAgo]:HH:mm})";
-                        Draw.Text(this, textTag, $"✗ {reasonCap}", bAgo, txtY, Brushes.DimGray);
+                        Draw.Text(this, textTag, false, $"✗ IA {confCap * 100:F0}%  {STCIA.Corto(reasonCap, 40)}",
+                                  bAgo, txtY, 0, Brushes.Gray, _fuenteRech, System.Windows.TextAlignment.Center,
+                                  Brushes.Transparent, Brushes.Transparent, 0);
                         RegisterSignal(new List<string> { textTag });
 
                         if (logRej && !string.IsNullOrEmpty(logPath))
@@ -1053,6 +1101,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         private void LogRechazada(string direction, string setupType,
                                    string reason, string detail = "")
         {
+            MarcarRechazo(direction, setupType, reason);
             if (!LogRejectedSignals || !_isRealtime || string.IsNullOrEmpty(_rejectedLogPath))
                 return;
             try
@@ -1078,13 +1127,37 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Registrar una señal y podar las más viejas ────────────────────
         // Recibe todos los tags dibujados para una señal (flecha, texto IA,
         // niveles de entrada) como un solo paquete; al superar
-        // MAX_VISIBLE_SIGNALS, el paquete más viejo se borra completo.
+        // MaxSignalesVisibles (o al cambiar de sesión), el paquete más viejo se borra completo.
         private void RegisterSignal(List<string> tags)
         {
-            _signalHistory.Enqueue(tags);
-            while (_signalHistory.Count > MAX_VISIBLE_SIGNALS)
-                foreach (var tag in _signalHistory.Dequeue())
+            // Día de sesión: la sesión de futuros empieza a la hora de reinicio (18:00)
+            DateTime dia = Time[0].AddHours(24 - VWAPSessionResetHour).Date;
+            while (_signalHistory.Count > 0 && _signalHistory.Peek().Key < dia)
+                foreach (var tag in _signalHistory.Dequeue().Value)
                     RemoveDrawObject(tag);
+            _signalHistory.Enqueue(new KeyValuePair<DateTime, List<string>>(dia, tags));
+            while (_signalHistory.Count > Math.Max(1, MaxSignalesVisibles))
+                foreach (var tag in _signalHistory.Dequeue().Value)
+                    RemoveDrawObject(tag);
+        }
+
+        // ─── ✗ gris junto a la vela: señal bloqueada por un filtro ──────────
+        // También en barras históricas (los filtros sí se aplican ahí), salvo el
+        // horario: fuera de horario habría una ✗ en casi cada cruce.
+        private void MarcarRechazo(string direction, string setupType, string reason)
+        {
+            if (!MarcarRechazadas || reason == "Horario") return;
+            bool   isLong = direction == "LONG";
+            string tag    = $"Rej_{CurrentBar}_{direction}";
+            string txt    = reason == "DIA" ? "contra el día"
+                          : reason == "M15" ? "M15 en contra"
+                          : reason == "GAMMA" ? "gamma en contra"
+                          : reason.ToLowerInvariant();
+            double y = isLong ? Low[0] - TickSize * 8 : High[0] + TickSize * 8;
+            Draw.Text(this, tag, false, $"✗ {(setupType == "TrendStart" ? "T1" : "T2")} {txt}", 0, y, 0,
+                      Brushes.Gray, _fuenteRech, System.Windows.TextAlignment.Center,
+                      Brushes.Transparent, Brushes.Transparent, 0);
+            RegisterSignal(new List<string> { tag });
         }
 
         // ─── Reconstruir brushes con la opacidad actual ────────────────────
@@ -1266,6 +1339,17 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "Guarda en Documentos\\NinjaTrader 8\\STC_rechazadas_YYYYMMDD.csv cada señal bloqueada por horario, M15 o IA",
                  Order = 10, GroupName = "3. Validación IA")]
         public bool LogRejectedSignals { get; set; }
+
+        [Range(1, 50)]
+        [Display(Name = "Señales visibles (máx., solo del día)",
+                 Description = "Cuántas señales (flechas, ✗ de la IA y ✗ de filtros) quedan en el gráfico. Las de días anteriores se borran.",
+                 Order = 11, GroupName = "3. Validación IA")]
+        public int MaxSignalesVisibles { get; set; }
+
+        [Display(Name = "Marcar señales bloqueadas por filtros (✗)",
+                 Description = "Pone una ✗ gris con el motivo (contra el día, extendido, M15, BigFlow, gamma) donde hubo señal pero un filtro la bloqueó. No marca las de fuera de horario.",
+                 Order = 12, GroupName = "3. Validación IA")]
+        public bool MarcarRechazadas { get; set; }
 
         // ─── Grupo 4. Niveles de Entrada ──────────────────────────────────
 

@@ -72,6 +72,15 @@ namespace NinjaTrader.NinjaScript.Strategies
         // ── Validación IA (solo registro: opina, no bloquea) ────────────────
         private volatile string _iaDash = "—  desactivada";
         private volatile bool   _iaConsultada;   // hasta la primera consulta el tablero muestra si está encendida
+        // Opinión de la IA dibujada junto a la entrada: la respuesta llega en otro hilo y
+        // se dibuja en el contexto de NT8; al recargar se toma del registro STC_IA_Follower.
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _pendientes =
+            new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        private Dictionary<string, STCIA.Decision> _iaHist = new Dictionary<string, STCIA.Decision>();
+
+        // ✗ de señales bloqueadas por filtros (solo las del día, las N más recientes)
+        private readonly Queue<KeyValuePair<DateTime, string>> _marcas = new Queue<KeyValuePair<DateTime, string>>();
+        private NinjaTrader.Gui.Tools.SimpleFont _fuenteMarca;
 
         // Atribución de salida: qué bracket causó el último fill de cierre
         private bool   _tp1Hit;
@@ -218,6 +227,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 UseGexLevels            = true;    // 2026-12-29: Techo/Piso de GammaContext, solo registro
                 GexExpiracion          = STCGexVencimiento.IgualQueElPanel;   // los mismos números que se ven en el panel
                 GexDrawOnChart          = true;
+                MarcarBloqueadas        = true;
+                MaxMarcasVisibles       = 10;
                 UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
                 GexMinRoomR             = 1.0;
                 GexLabelOffsets         = "";
@@ -287,6 +298,12 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (State == State.DataLoaded)
             {
+                _marcas.Clear();
+                _fuenteMarca = new NinjaTrader.Gui.Tools.SimpleFont("Arial", 10);
+                _iaHist = UseAIValidation
+                    ? STCIA.LeerDecisiones("STC_IA_Follower_", "_v2.csv", 7)
+                    : new Dictionary<string, STCIA.Decision>();
+
                 _cloud = SmoothTrendCloud(
                     TriggerPeriod, SmoothPeriod, MinTrendBarsForPullback,
                     10, Brushes.Cyan, Brushes.Orange,
@@ -434,6 +451,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         {
             if (BarsInProgress != 0) return;
             if (CurrentBar < BarsRequiredToTrade) return;
+            DrenarPendientes();
 
             // ── Nube visual ───────────────────────────────────────────────────
             if (ShowCloudInStrategy && _cloud != null && _cloud.TriggerValue > 0)
@@ -571,6 +589,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (SetupCooldownBars > 0 && CurrentBar - _lastSetupBar < SetupCooldownBars)
             {
                 _dashSignalStatus = $"⚠ COOLDOWN  {CurrentBar - _lastSetupBar}/{SetupCooldownBars} barras desde último setup";
+                MarcarBloqueo(direction, setupType, "espera (cooldown)");
                 Print($"[STC-DIAG] BLOQUEADO Cooldown: {direction} {setupType} " +
                       $"barrasDesdeUltima={CurrentBar - _lastSetupBar} min={SetupCooldownBars}");
                 return;
@@ -580,6 +599,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (UseADXFilter && Math.Round(_adx[0], 1) < ADXMinTrend)
             {
                 _dashSignalStatus = $"⚠ ADX={_adx[0]:F1}  <{ADXMinTrend}  (mercado sin tendencia)";
+                MarcarBloqueo(direction, setupType, $"ADX {_adx[0]:F1}");
                 Print($"[STC-DIAG] BLOQUEADO ADX: {direction} {setupType} " +
                       $"ADX={_adx[0]:F1} < {ADXMinTrend} (indecisión/neutro)");
                 return;
@@ -593,6 +613,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (avance <= DayDirectionATR * atrD)
                 {
                     _dashSignalStatus = $"⚠ DÍA  {direction} contra/sin avance desde apertura {_rthOpen:F2}";
+                    MarcarBloqueo(direction, setupType, "contra el día");
                     Print($"[STC-DIAG] BLOQUEADO Día: {direction} {setupType} cierre={Close[0]:F2} apertura9:30={_rthOpen:F2} " +
                           $"avance={avance:F2} <= {DayDirectionATR:F2}×ATR({atrD:F2})");
                     return;
@@ -604,6 +625,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (!_mkt.Permite(direction == "LONG", out razonMkt))
             {
                 _dashSignalStatus = $"⚠ {razonMkt}";
+                MarcarBloqueo(direction, setupType, razonMkt.Split(' ')[0].ToLowerInvariant());
                 Print($"[STC-DIAG] BLOQUEADO Mercado: {direction} {setupType} {razonMkt}");
                 return;
             }
@@ -615,12 +637,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (bph < MinBarsPerHour)
                 {
                     _dashSignalStatus = $"⚠ BARRATE  {bph} barras/h  <{MinBarsPerHour}  (mercado muerto)";
+                    MarcarBloqueo(direction, setupType, "mercado lento");
                     Print($"[STC-DIAG] BLOQUEADO BarRate: {bph} barras/hora < {MinBarsPerHour} (mercado muerto)");
                     return;
                 }
                 if (bph > MaxBarsPerHour)
                 {
                     _dashSignalStatus = $"⚠ BARRATE  {bph} barras/h  >{MaxBarsPerHour}  (mercado caótico)";
+                    MarcarBloqueo(direction, setupType, "mercado caótico");
                     Print($"[STC-DIAG] BLOQUEADO BarRate: {bph} barras/hora > {MaxBarsPerHour} (mercado caótico)");
                     return;
                 }
@@ -635,6 +659,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (distH < minDist || distL < minDist)
                 {
                     _dashSignalStatus = $"⚠ S/R  PDH={_priorDayHigh:F2}  PDL={_priorDayLow:F2}  dist<{SRDistanceTicks}t";
+                    MarcarBloqueo(direction, setupType, "cerca de S/R");
                     Print($"[STC-DIAG] BLOQUEADO S/R: precio cerca de PDH={_priorDayHigh:F2} / PDL={_priorDayLow:F2} " +
                           $"(distancia mín={SRDistanceTicks}t)");
                     return;
@@ -649,6 +674,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _dashSignalStatus = $"⚠ RIESGO  límite tipo {setupType}" +
                                     $"  (sem={_riskManager.WeeklyTrades}/{MaxWeeklyTrades})";
                 Print($"[STC-DIAG] BLOQUEADO RiskManager por tipo: {setupType}");
+                MarcarBloqueo(direction, setupType, "límite de riesgo");
                 return;
             }
 
@@ -698,6 +724,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (rr < MinRR)
                 {
                     _dashSignalStatus = $"⚠ R:R={rr:F2}  <{MinRR}  (ratio insuficiente)";
+                    MarcarBloqueo(direction, setupType, $"R:R {rr:F2}");
                     Print($"[STC-DIAG] BLOQUEADO R:R: {direction} {setupType} R:R={rr:F2} < {MinRR}");
                     return;
                 }
@@ -719,15 +746,71 @@ namespace NinjaTrader.NinjaScript.Strategies
             return $"apertura {_rthOpen:F2}  ({(dif >= 0 ? "+" : "")}{dif:F2})  → {lado}";
         }
 
+        // ─── ✗ gris junto a la vela: hubo señal pero un filtro la bloqueó ─────
+        // No se marca el horario (habría una ✗ en casi cada señal fuera de la ventana).
+        private void MarcarBloqueo(string direction, string setupType, string motivo)
+        {
+            if (!MarcarBloqueadas) return;
+            bool   isLong = direction == "LONG";
+            string tag    = $"Blq_{CurrentBar}_{direction}";
+            double y      = isLong ? Low[0] - TickSize * 8 : High[0] + TickSize * 8;
+            Draw.Text(this, tag, false, $"✗ {(setupType == "TrendStart" ? "T1" : "T2")} {motivo}", 0, y, 0,
+                      Brushes.Gray, _fuenteMarca, System.Windows.TextAlignment.Center,
+                      Brushes.Transparent, Brushes.Transparent, 0);
+
+            // Solo las del día de sesión (empieza 18:00) y las N más recientes
+            DateTime dia = Time[0].AddHours(6).Date;
+            while (_marcas.Count > 0 && _marcas.Peek().Key < dia)
+                RemoveDrawObject(_marcas.Dequeue().Value);
+            _marcas.Enqueue(new KeyValuePair<DateTime, string>(dia, tag));
+            while (_marcas.Count > Math.Max(1, MaxMarcasVisibles))
+                RemoveDrawObject(_marcas.Dequeue().Value);
+        }
+
+        // Opinión de la IA junto a la entrada (la IA solo registra: la entrada se hizo igual)
+        private void DibujarOpinionIA(int barra, double y, bool aprobada, double conf, string motivo)
+        {
+            int bAgo = Math.Max(0, CurrentBar - barra);
+            Draw.Text(this, $"IA_{barra}", false,
+                      $"{(aprobada ? "✓" : "✗")} IA {conf * 100:F0}%  {STCIA.Corto(motivo, 40)}", bAgo, y, 0,
+                      aprobada ? Brushes.SpringGreen : Brushes.Gray, _fuenteMarca, System.Windows.TextAlignment.Center,
+                      Brushes.Transparent, Brushes.Transparent, 0);
+        }
+
+        // Ejecuta en el contexto de NT8 los dibujos que dejó la consulta IA
+        private void DrenarPendientes()
+        {
+            bool hubo = false;
+            Action a;
+            while (_pendientes.TryDequeue(out a))
+            {
+                try { a(); }
+                catch (Exception ex) { Print($"[STCFollower] Error al dibujar la opinión IA: {ex.Message}"); }
+                hubo = true;
+            }
+            if (hubo) ForceRefresh();
+        }
+
         // ─── Validación IA en modo solo registro ──────────────────────────────
         // Misma consulta que el indicador SmoothTrendCloud (STCIA): la respuesta
         // llega en segundo plano y se anota; la entrada se ejecuta igual.
         private void ConsultarIA(string direction, string setupType, STARiskParameters risk)
         {
-            if (!UseAIValidation || State != State.Realtime) return;
+            if (!UseAIValidation) return;
+            bool isLong = direction == "LONG";
+            int  barra  = CurrentBar;
+            double yIA  = isLong ? Low[0] - TickSize * 30 : High[0] + TickSize * 30;
+            if (State != State.Realtime)
+            {
+                // Al recargar: la opinión que dio la IA en vivo, si quedó registrada
+                STCIA.Decision dec;
+                if (STCIA.BuscarDecision(_iaHist, Time[0], Instrument.FullName, setupType, direction, out dec)
+                    && dec.Motivo != "IA no disponible")
+                    DibujarOpinionIA(barra, yIA, dec.Aprobada, dec.Conf, dec.Motivo);
+                return;
+            }
             if (string.IsNullOrWhiteSpace(AIApiKey)) { _iaDash = "✗  falta la API Key"; return; }
 
-            bool isLong = direction == "LONG";
             double stopD  = Math.Abs(Close[0] - risk.StopPrice);
             double tp1D   = Math.Abs(risk.Target1Price - Close[0]);
             double smaVol = SMA(Volume, 20)[0];
@@ -794,6 +877,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                         NinjaTrader.NinjaScript.PrintTo.OutputTab1);
                 }
                 STCIA.LogDecision(archivo, ts, d, ok, conf, why, ses);
+                if (why != "IA no disponible")
+                {
+                    bool okC = ok; double confC = conf; string whyC = why;
+                    _pendientes.Enqueue(() => DibujarOpinionIA(barra, yIA, okC, confC, whyC));
+                    try { TriggerCustomEvent(o => DrenarPendientes(), null); } catch { }
+                }
                 NinjaTrader.Code.Output.Process(
                     $"[STCFollower IA] {ts} {setupType} {direction}: {(ok ? "APRUEBA" : "RECHAZA")} {conf * 100:F0}% — {why} (entrada ejecutada igual)",
                     NinjaTrader.NinjaScript.PrintTo.OutputTab1);
@@ -1263,6 +1352,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (blockedConf)
             {
                 _dashSignalStatus = $"⚠ BIGFLOW  sin nivel a favor en la nube";
+                MarcarBloqueo(direction, setupType, "BigFlow sin apoyo");
                 Print($"[STC-DIAG] BLOQUEADO BigFlow: {direction} {setupType} sin nivel a favor a ≤{BigFlowFavorATR:F2} ATR de la nube");
                 return false;
             }
@@ -1275,6 +1365,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
 
             _dashSignalStatus = $"⚠ BIGFLOW  {nivel}  <{BigFlowRoomFactor:F2}×TP1";
+            MarcarBloqueo(direction, setupType, "BigFlow cerca");
             Print($"[STC-DIAG] BLOQUEADO BigFlow: {direction} {setupType} {nivel} < {BigFlowRoomFactor:F2}×TP1");
             return false;
         }
@@ -1312,12 +1403,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (blockRoom)
             {
                 _dashSignalStatus = $"⚠ GAMMA  {(isLong ? "Techo" : "Piso")} a {room:F1} pts ({roomR:F2}R) < {GexMinRoomR:F1}R";
+                MarcarBloqueo(direction, setupType, isLong ? "Techo cerca" : "Piso cerca");
                 Print($"[STC-DIAG] BLOQUEADO Gamma: {direction} {setupType} {(isLong ? "Techo" : "Piso")}={pared:F2} espacio={room:F1} pts ({roomR:F2}R) < {GexMinRoomR:F1}R");
                 return false;
             }
             if (blockConf)
             {
                 _dashSignalStatus = $"⚠ GAMMA  {c.Contra} regla(s) en contra";
+                MarcarBloqueo(direction, setupType, "gamma en contra");
                 Print($"[STC-DIAG] BLOQUEADO Gamma: {direction} {setupType} {c.Resumen}");
                 return false;
             }
@@ -1920,6 +2013,14 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         [Display(Name = "Posición del tablero", Order = 3, GroupName = "7. Visualización")]
         public TextPosition DashboardPosition { get; set; }
+
+        [Display(Name = "Marcar señales bloqueadas por filtros (✗)", Order = 4, GroupName = "7. Visualización",
+                 Description = "Pone una ✗ gris con el motivo (ADX, contra el día, extendido, cooldown, BigFlow, gamma…) donde hubo señal pero no se entró. No marca las de fuera de horario.")]
+        public bool MarcarBloqueadas { get; set; }
+
+        [Range(1, 50)]
+        [Display(Name = "Marcas ✗ visibles (máx., solo del día)", Order = 5, GroupName = "7. Visualización")]
+        public int MaxMarcasVisibles { get; set; }
 
         // Posición del tablero tras moverlo con el mouse (se guarda con el workspace)
         [Browsable(false)]

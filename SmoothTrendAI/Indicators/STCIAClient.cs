@@ -281,6 +281,84 @@ namespace NinjaTrader.NinjaScript.Indicators
             catch { }
         }
 
+        // ─── Decisiones ya registradas (para redibujarlas al recargar) ──────────
+        // En barras históricas no se consulta a la IA: sin esto, al recargar, una señal
+        // que la IA rechazó en vivo aparecería como flecha normal.
+        public sealed class Decision
+        {
+            public bool   Aprobada;
+            public double Conf;
+            public string Motivo;
+        }
+
+        public static string ClaveDecision(DateTime t, string instrumento, string setup, string direccion) =>
+            t.ToString("yyyy-MM-dd HH:mm:ss", Inv) + "|" + instrumento + "|" + setup + "|" + direccion;
+
+        /// <summary>Busca la decisión de esa señal: hora exacta y, si no, el mismo minuto.</summary>
+        public static bool BuscarDecision(System.Collections.Generic.Dictionary<string, Decision> d, DateTime t,
+                                          string instrumento, string setup, string direccion, out Decision dec)
+        {
+            dec = null;
+            if (d == null || d.Count == 0) return false;
+            return d.TryGetValue(ClaveDecision(t, instrumento, setup, direccion), out dec)
+                || d.TryGetValue("m|" + t.ToString("yyyy-MM-dd HH:mm", Inv) + "|" + instrumento + "|" + setup + "|" + direccion, out dec);
+        }
+
+        /// <summary>Lee {prefijo}yyyyMMdd{sufijo} de los últimos <paramref name="dias"/> días.</summary>
+        public static System.Collections.Generic.Dictionary<string, Decision> LeerDecisiones(
+            string prefijo, string sufijo, int dias)
+        {
+            var r = new System.Collections.Generic.Dictionary<string, Decision>();
+            try
+            {
+                string dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "NinjaTrader 8");
+                for (int i = dias; i >= 0; i--)
+                {
+                    string path = System.IO.Path.Combine(dir, prefijo + DateTime.Today.AddDays(-i).ToString("yyyyMMdd") + sufijo);
+                    if (!System.IO.File.Exists(path)) continue;
+                    string[] lineas;
+                    lock (_logLock) lineas = System.IO.File.ReadAllLines(path);
+                    for (int k = 1; k < lineas.Length; k++)
+                    {
+                        var c = CamposCsv(lineas[k]);
+                        if (c.Count < 19) continue;   // _v2 sin columna gamma = 19 columnas; con gamma = 20
+                        double conf;
+                        double.TryParse(c[5], NumberStyles.Float, Inv, out conf);
+                        var dec = new Decision { Aprobada = c[4] == "1", Conf = conf, Motivo = c[c.Count - 1] };
+                        r[c[0] + "|" + c[1] + "|" + c[2] + "|" + c[3]] = dec;
+                        // Respaldo por minuto: al recargar, la barra puede cerrar unos segundos distinta
+                        if (c[0].Length >= 16)
+                            r["m|" + c[0].Substring(0, 16) + "|" + c[1] + "|" + c[2] + "|" + c[3]] = dec;
+                    }
+                }
+            }
+            catch { }
+            return r;
+        }
+
+        private static System.Collections.Generic.List<string> CamposCsv(string linea)
+        {
+            var campos = new System.Collections.Generic.List<string>();
+            var sb = new StringBuilder();
+            bool enComillas = false;
+            foreach (char ch in linea)
+            {
+                if (ch == '"') enComillas = !enComillas;
+                else if (ch == ',' && !enComillas) { campos.Add(sb.ToString()); sb.Clear(); }
+                else sb.Append(ch);
+            }
+            campos.Add(sb.ToString());
+            return campos;
+        }
+
+        /// <summary>Motivo recortado para que quepa junto a la vela.</summary>
+        public static string Corto(string s, int max)
+        {
+            s = (s ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return s.Length <= max ? s : s.Substring(0, max - 1) + "…";
+        }
+
         public static string JEsc(string s) =>
             s.Replace("\\", "\\\\").Replace("\"", "\\\"")
              .Replace("\n", "\\n").Replace("\r", "");
