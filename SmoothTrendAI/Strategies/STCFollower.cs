@@ -217,6 +217,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 GexDrawOnChart          = true;
                 UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
                 GexMinRoomR             = 1.0;
+                GexLabelOffsets         = "";
                 BigFlowRequireFavor     = false; // true = sin nivel a favor en la nube no hay entrada
                 BigFlowFavorATR         = 0.5;   // "cerca de la nube" = a ≤ 0.5 ATR(50) del borde
 
@@ -373,7 +374,16 @@ namespace NinjaTrader.NinjaScript.Strategies
                     ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
                 }
                 if (UseGexLevels)
-                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento);
+                {
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento) { Offsets = GexLabelOffsets };
+                    _gex.Cambio = o => GexLabelOffsets = o;
+                    _gex.Log = linea => Print(linea);
+                    if (ChartControl != null && GexDrawOnChart)
+                    {
+                        var g = _gex;
+                        ChartControl.Dispatcher.InvokeAsync(() => g.Conectar(ChartControl));
+                    }
+                }
             }
             else if (State == State.Realtime)
             {
@@ -404,6 +414,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                     ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
                 }
                 _panel = null;
+                if (_gex != null && ChartControl != null)
+                {
+                    var g = _gex;
+                    ChartControl.Dispatcher.InvokeAsync(() => g.Desconectar());
+                }
                 _gex = null;
                 CerrarBigFlowCsv();
             }
@@ -1388,7 +1403,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                     double pr = Close[0];
                     Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
                     string filtro = UseGexRoomFilter ? $"  ·  filtro ≥{GexMinRoomR:F1}R" : "";
-                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts{filtro}", STCEstado.Info);
+                    bool viejo = g.Antiguedad > 120;
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts{filtro}", viejo ? STCEstado.Alerta : STCEstado.Info);
+                    _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                 }
                 else
                     _panel.Fila("Gamma", g.Error ?? "sin datos", STCEstado.Neutro);
@@ -1437,7 +1454,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     STCGexFoto f = _gex.Actualizar(chartControl);
                     int ult = Bars.Count - 1;
                     if (ult >= 0 && f.Ok)
-                        STCGexNiveles.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
+                        _gex.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
                                               chartControl.GetXByBarIndex(ChartBars, ult), true, true);
                 }
                 catch { }
@@ -1840,6 +1857,10 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Range(0.0, 10.0)]
         [Display(Name = "Espacio mínimo hasta la pared (× stop)", Order = 5, GroupName = "12. Niveles GammaContext")]
         public double GexMinRoomR { get; set; }
+
+        // Posición de las etiquetas movidas a mano (se guarda con el workspace)
+        [Browsable(false)]
+        public string GexLabelOffsets { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]

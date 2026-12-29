@@ -30,8 +30,10 @@ namespace NinjaTrader.NinjaScript.Indicators
     public sealed class STCGexFoto
     {
         public double Techo = double.NaN, Piso = double.NaN, Flip = double.NaN;
-        public string Fuente = "", Estado = "", Error;
-        public DateTime LeidoUtc;
+        public string Fuente = "", Estado = "", Error, Venc = "";
+        public DateTime LeidoUtc, MensajeUtc;   // MensajeUtc = último mensaje del servidor (MinValue = desconocido)
+        /// <summary>Segundos desde el último mensaje del servidor; NaN si no se sabe.</summary>
+        public double Antiguedad { get { return MensajeUtc == DateTime.MinValue ? double.NaN : (DateTime.UtcNow - MensajeUtc).TotalSeconds; } }
         public bool Ok { get { return Error == null && (!double.IsNaN(Techo) || !double.IsNaN(Piso)); } }
     }
 
@@ -58,6 +60,25 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         public STCGexFoto Foto { get { return _foto; } }
 
+        /// <summary>Recibe una línea cada vez que cambia algún nivel (el host la manda a Output).</summary>
+        public Action<string> Log;
+        private double _ultTecho = double.NaN, _ultPiso = double.NaN, _ultFlip = double.NaN;
+        private string _ultVenc = "";
+        private static bool Cambio3(double a, double b)
+        {
+            if (double.IsNaN(a) && double.IsNaN(b)) return false;
+            if (double.IsNaN(a) || double.IsNaN(b)) return true;
+            return Math.Abs(a - b) > 0.009;
+        }
+
+        /// <summary>Texto corto: "vencimiento Todos · GEX Panel" (con edad = "· hace 4 s").</summary>
+        public static string Frescura(STCGexFoto f, bool conEdad = false)
+        {
+            double a = f.Antiguedad;
+            string edad = !conEdad || double.IsNaN(a) ? "" : a < 90 ? $"  ·  hace {a:F0} s" : $"  ·  hace {a / 60:F0} min";
+            return (f.Venc.Length > 0 ? "vencimiento " + f.Venc + "  ·  " : "") + f.Fuente + edad;
+        }
+
         /// <summary>Relee como mucho una vez por segundo. Se puede llamar desde cualquier hilo.</summary>
         public STCGexFoto Actualizar(ChartControl cc)
         {
@@ -83,6 +104,14 @@ namespace NinjaTrader.NinjaScript.Indicators
                         var g = LeerGci(_gci);
                         if (g.Ok) f = g; else if (motivoPanel == null) motivoPanel = g.Error;
                     }
+                }
+                if (f != null && Log != null &&
+                    (Cambio3(f.Techo, _ultTecho) || Cambio3(f.Piso, _ultPiso) || Cambio3(f.Flip, _ultFlip) || f.Venc != _ultVenc))
+                {
+                    _ultTecho = f.Techo; _ultPiso = f.Piso; _ultFlip = f.Flip; _ultVenc = f.Venc;
+                    var c = CultureInfo.InvariantCulture;
+                    Log(string.Format(c, "[STC-GEX] {0:HH:mm:ss} {1} {2} ({3}): Techo {4:F2}  Piso {5:F2}  Flip {6:F2}",
+                        DateTime.Now, _simbolo, f.Venc, f.Fuente, f.Techo, f.Piso, f.Flip));
                 }
                 _foto = f ?? new STCGexFoto
                 {
@@ -151,12 +180,17 @@ namespace NinjaTrader.NinjaScript.Indicators
                              : _venc == STCGexVencimiento.OneDTE ? new[] { "One" } : new[] { "All", "Zero" };   // All y, si no hay, 0DTE
             Action leer = () =>
             {
+                // los tres niveles del MISMO vencimiento: el primero que tenga Techo o Piso
                 foreach (string x in sufijos)
                 {
-                    if (double.IsNaN(r.Techo)) r.Techo = Nivel(snap, "_callWall" + x);
-                    if (double.IsNaN(r.Piso))  r.Piso  = Nivel(snap, "_putWall" + x);
-                    if (double.IsNaN(r.Flip))  r.Flip  = Nivel(snap, "_zeroGamma" + x);
+                    double t = Nivel(snap, "_callWall" + x), p = Nivel(snap, "_putWall" + x);
+                    if (double.IsNaN(t) && double.IsNaN(p)) continue;
+                    r.Techo = t; r.Piso = p; r.Flip = Nivel(snap, "_zeroGamma" + x);
+                    r.Venc  = x == "All" ? "Todos" : x == "Zero" ? "0DTE" : "1DTE";
+                    break;
                 }
+                object lm = Campo(snap, "_lastMessageUtc");
+                if (lm is DateTime) r.MensajeUtc = (DateTime)lm;
             };
             object lk = Campo(snap, "_lock");
             if (lk != null) lock (lk) { leer(); } else leer();
@@ -184,7 +218,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         private STCGexFoto LeerGci(object gci)
         {
-            var r = new STCGexFoto { Fuente = "GCIGexLevels", LeidoUtc = DateTime.UtcNow };
+            var r = new STCGexFoto { Fuente = "GCIGexLevels", LeidoUtc = DateTime.UtcNow,
+                                     Venc = Convert.ToString(Prop(gci, "Expiration"), CultureInfo.InvariantCulture) ?? "" };
             string st = Convert.ToString(Campo(gci, "_pendingStatus"), CultureInfo.InvariantCulture);
             r.Estado = st ?? "";
             if (st != null && st != "Live") { r.Error = "GCIGexLevels: feed " + st; return r; }
@@ -196,6 +231,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 r.Techo = Nivel(snap, "_callWall");
                 r.Piso  = Nivel(snap, "_putWall");
                 r.Flip  = Nivel(snap, "_gammaFlip");
+                object lm = Campo(snap, "_lastMessageUtc");
+                if (lm is DateTime) r.MensajeUtc = (DateTime)lm;
             };
             object lk = Campo(snap, "_lock");
             if (lk != null) lock (lk) { leer(); } else leer();
@@ -236,68 +273,237 @@ namespace NinjaTrader.NinjaScript.Indicators
             catch { return double.NaN; }
         }
         // ── Dibujo (SharpDX, desde OnRender del host) ───────────────────────
+        // Cada etiqueta (Techo, Piso, Flip) se puede arrastrar con el mouse; el
+        // desplazamiento respecto de su posición automática se guarda en Offsets
+        // (texto "nombre:dx:dy;…", lo persiste el host). Doble clic = volver a la
+        // posición automática. Las que no se movieron se separan solas si se encimán.
+        private static readonly string[] Nombres = { "Techo", "Piso", "Flip" };
+        private readonly Dictionary<string, Vector2> _off = new Dictionary<string, Vector2>();
+        private readonly Dictionary<string, RectangleF> _rects = new Dictionary<string, RectangleF>();
+        private string _arrastrando;
+        private Vector2 _inicioRaton, _inicioOff;
+        private ChartControl _cc;
+        /// <summary>Se llama al soltar una etiqueta movida (o al reiniciarla) con el texto para guardar.</summary>
+        public Action<string> Cambio;
+
+        public string Offsets
+        {
+            get
+            {
+                var partes = new List<string>();
+                foreach (var kv in _off)
+                    partes.Add(kv.Key + ":" + kv.Value.X.ToString("F0", CultureInfo.InvariantCulture) + ":" + kv.Value.Y.ToString("F0", CultureInfo.InvariantCulture));
+                return string.Join(";", partes);
+            }
+            set
+            {
+                _off.Clear();
+                if (string.IsNullOrWhiteSpace(value)) return;
+                foreach (string p in value.Split(';'))
+                {
+                    string[] a = p.Split(':');
+                    float x, y;
+                    if (a.Length == 3 && float.TryParse(a[1], NumberStyles.Float, CultureInfo.InvariantCulture, out x)
+                                      && float.TryParse(a[2], NumberStyles.Float, CultureInfo.InvariantCulture, out y))
+                        _off[a[0]] = new Vector2(x, y);
+                }
+            }
+        }
+
+        public void Conectar(ChartControl cc)
+        {
+            if (cc == null || _cc != null) return;
+            _cc = cc;
+            cc.PreviewMouseLeftButtonDown += AlPresionar;
+            cc.PreviewMouseMove           += AlMover;
+            cc.PreviewMouseLeftButtonUp   += AlSoltar;
+        }
+
+        public void Desconectar()
+        {
+            if (_cc == null) return;
+            _cc.PreviewMouseLeftButtonDown -= AlPresionar;
+            _cc.PreviewMouseMove           -= AlMover;
+            _cc.PreviewMouseLeftButtonUp   -= AlSoltar;
+            _cc = null;
+        }
+
+        private Vector2 Raton(System.Windows.Input.MouseEventArgs e)
+        {
+            var p = e.GetPosition(_cc as System.Windows.IInputElement);
+            return new Vector2((float)ChartingExtensions.ConvertToHorizontalPixels(p.X, _cc.PresentationSource),
+                               (float)ChartingExtensions.ConvertToVerticalPixels(p.Y, _cc.PresentationSource));
+        }
+
+        private string Golpe(Vector2 m)
+        {
+            lock (_rects)
+                foreach (var kv in _rects)
+                    if (kv.Value.Contains(m.X, m.Y)) return kv.Key;
+            return null;
+        }
+
+        private void AlPresionar(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (_cc == null) return;
+            Vector2 m = Raton(e);
+            string n = Golpe(m);
+            if (n == null) return;
+            if (e.ClickCount == 2)
+            {
+                _off.Remove(n);
+                Cambio?.Invoke(Offsets);
+                _cc.InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            Vector2 o;
+            _arrastrando = n;
+            _inicioRaton = m;
+            _inicioOff   = _off.TryGetValue(n, out o) ? o : Vector2.Zero;
+            e.Handled    = true;   // que el chart no se desplace mientras se arrastra la etiqueta
+        }
+
+        private void AlMover(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            if (_arrastrando == null || _cc == null) return;
+            if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) { _arrastrando = null; return; }
+            Vector2 m = Raton(e);
+            _off[_arrastrando] = _inicioOff + (m - _inicioRaton);
+            _cc.InvalidateVisual();
+            e.Handled = true;
+        }
+
+        private void AlSoltar(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (_arrastrando == null) return;
+            _arrastrando = null;
+            Cambio?.Invoke(Offsets);
+            e.Handled = true;
+        }
+
+        private struct Etiqueta
+        {
+            public string Nombre, Texto;
+            public float YNivel, YConector, W, H;
+            public RectangleF Caja;
+            public bool Fuera, Movida;
+            public SolidColorBrush Color;
+        }
+
         /// <summary>
         /// Líneas de Techo/Piso/Flip a lo ancho del panel y, junto a la vela actual, un conector
         /// vertical desde el cierre hasta cada nivel con la distancia en puntos. Si el nivel está
-        /// fuera de la vista, la etiqueta queda pegada al borde con ▲/▼.
+        /// fuera de la vista, la etiqueta queda en el borde con ▲/▼.
         /// </summary>
-        public static void Dibujar(RenderTarget rt, ChartControl cc, ChartScale cs, ChartPanel panel,
-                                   STCGexFoto f, double precio, float xVela, bool lineas, bool flip)
+        public void Dibujar(RenderTarget rt, ChartControl cc, ChartScale cs, ChartPanel panel,
+                            STCGexFoto f, double precio, float xVela, bool lineas, bool flip)
         {
             if (rt == null || f == null || !f.Ok || double.IsNaN(precio) || precio <= 0) return;
             float top = panel.Y, bot = panel.Y + panel.H, izq = panel.X, der = panel.X + panel.W;
-            float yPrecio = cs.GetYByValue(precio);
-            float xc = Math.Min(Math.Max(xVela + 14f, izq + 4f), der - 175f);   // columna del conector
+            float yPrecio = Math.Min(Math.Max(cs.GetYByValue(precio), top), bot);
+            float xc = Math.Min(Math.Max(xVela + 14f, izq + 4f), der - 190f);   // columna del conector
 
             using (var fmt = new TextFormat(NinjaTrader.Core.Globals.DirectWriteFactory, "Segoe UI",
                                             SharpDX.DirectWrite.FontWeight.SemiBold, SharpDX.DirectWrite.FontStyle.Normal, 11.5f))
             using (var bTecho = new SolidColorBrush(rt, new Color4(0.94f, 0.33f, 0.31f, 1f)))
             using (var bPiso  = new SolidColorBrush(rt, new Color4(0.30f, 0.80f, 0.45f, 1f)))
             using (var bFlip  = new SolidColorBrush(rt, new Color4(0.95f, 0.77f, 0.25f, 1f)))
-            using (var bFondo = new SolidColorBrush(rt, new Color4(0.07f, 0.08f, 0.11f, 0.85f)))
+            using (var bFondo = new SolidColorBrush(rt, new Color4(0.07f, 0.08f, 0.11f, 0.88f)))
             using (var bTexto = new SolidColorBrush(rt, new Color4(0.95f, 0.96f, 0.98f, 1f)))
             using (var guion  = new StrokeStyle(NinjaTrader.Core.Globals.D2DFactory,
                                     new StrokeStyleProperties { DashStyle = SharpDX.Direct2D1.DashStyle.Dash }))
             {
                 var aa = rt.AntialiasMode;
                 rt.AntialiasMode = AntialiasMode.PerPrimitive;
-                Uno(rt, cs, fmt, "Techo", f.Techo, precio, yPrecio, xc, top, bot, izq, der, bTecho, bFondo, bTexto, guion, lineas, 0f);
-                Uno(rt, cs, fmt, "Piso",  f.Piso,  precio, yPrecio, xc, top, bot, izq, der, bPiso,  bFondo, bTexto, guion, lineas, 0f);
-                if (flip) Uno(rt, cs, fmt, "Flip", f.Flip, precio, yPrecio, xc, top, bot, izq, der, bFlip, bFondo, bTexto, guion, lineas, 9f);
+
+                // 1. Etiquetas con su posición automática
+                var ets = new List<Etiqueta>();
+                double[] niveles = { f.Techo, f.Piso, f.Flip };
+                SolidColorBrush[] colores = { bTecho, bPiso, bFlip };
+                var c = CultureInfo.InvariantCulture;
+                for (int k = 0; k < 3; k++)
+                {
+                    if (k == 2 && !flip) continue;
+                    double nivel = niveles[k];
+                    if (double.IsNaN(nivel)) continue;
+                    float y = cs.GetYByValue(nivel);
+                    bool fuera = y < top || y > bot;
+                    double dist = nivel - precio;
+                    string txt = string.Format(c, "{0}{1} {2}{3:F2} pts  ({4:F2})",
+                                 fuera ? (y < top ? "▲ " : "▼ ") : "", Nombres[k], dist >= 0 ? "+" : "−", Math.Abs(dist), nivel);
+                    float w, h;
+                    using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory, txt, fmt, 400, 20))
+                    { w = lay.Metrics.Width + 10f; h = lay.Metrics.Height + 4f; }
+                    float yc = Math.Min(Math.Max(y, top + 2f), bot - 2f);
+                    Vector2 o;
+                    bool movida = _off.TryGetValue(Nombres[k], out o);
+                    float lx = Math.Min(xc + 8f, der - w - 2f) + (movida ? o.X : 0f);
+                    float ly = yc - h / 2f + (movida ? o.Y : 0f);
+                    ets.Add(new Etiqueta { Nombre = Nombres[k], Texto = txt, YNivel = y, YConector = yc, W = w, H = h,
+                                           Caja = new RectangleF(lx, ly, w, h), Fuera = fuera, Movida = movida, Color = colores[k] });
+                }
+
+                // 2. Separar las automáticas que se encimán (de arriba hacia abajo y luego dentro del panel)
+                var auto = ets.FindAll(x => !x.Movida);
+                auto.Sort((a, b) => a.Caja.Y.CompareTo(b.Caja.Y));
+                for (int k = 1; k < auto.Count; k++)
+                {
+                    var prev = auto[k - 1]; var cur = auto[k];
+                    float minY = prev.Caja.Y + prev.H + 3f;
+                    if (cur.Caja.Y < minY) { cur.Caja = new RectangleF(cur.Caja.X, minY, cur.W, cur.H); auto[k] = cur; }
+                }
+                for (int k = auto.Count - 1; k >= 0; k--)   // si la última se salió por abajo, subir el bloque
+                {
+                    var cur = auto[k];
+                    float maxY = (k == auto.Count - 1 ? bot - 1f : auto[k + 1].Caja.Y - 3f) - cur.H;
+                    if (cur.Caja.Y > maxY) { cur.Caja = new RectangleF(cur.Caja.X, maxY, cur.W, cur.H); auto[k] = cur; }
+                }
+                for (int k = 0; k < auto.Count; k++)
+                {
+                    var cur = auto[k];
+                    if (cur.Caja.Y < top + 1f) { cur.Caja = new RectangleF(cur.Caja.X, top + 1f, cur.W, cur.H); auto[k] = cur; }
+                }
+                var finales = new List<Etiqueta>(auto);
+                finales.AddRange(ets.FindAll(x => x.Movida));
+
+                // 3. Dibujar líneas, conectores y cajas
+                var nuevos = new Dictionary<string, RectangleF>();
+                float dx = 0f;
+                foreach (var e in finales)
+                {
+                    if (lineas && !e.Fuera)
+                        rt.DrawLine(new Vector2(izq, e.YNivel), new Vector2(der, e.YNivel), e.Color, 1.2f, guion);
+                    float x = xc + dx; dx += 5f;   // conectores un poco separados entre sí
+                    rt.DrawLine(new Vector2(x, yPrecio), new Vector2(x, e.YConector), e.Color, 2f);
+                    rt.DrawLine(new Vector2(x - 4f, e.YConector), new Vector2(x + 4f, e.YConector), e.Color, 2f);
+                    // guía fina desde la punta del conector hasta la caja (si se movió o se separó)
+                    float cy = e.Caja.Y + e.H / 2f;
+                    if (Math.Abs(cy - e.YConector) > 2f || e.Movida)
+                        rt.DrawLine(new Vector2(x + 4f, e.YConector), new Vector2(e.Caja.X, cy), e.Color, 1f, guion);
+
+                    var caja = new RoundedRectangle { Rect = e.Caja, RadiusX = 3f, RadiusY = 3f };
+                    rt.FillRoundedRectangle(caja, bFondo);
+                    rt.DrawRoundedRectangle(caja, e.Color, e.Nombre == _arrastrando ? 2f : 1f);
+                    using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory, e.Texto, fmt, 400, 20))
+                        rt.DrawTextLayout(new Vector2(e.Caja.X + 5f, e.Caja.Y + 2f), lay, bTexto);
+                    nuevos[e.Nombre] = e.Caja;
+                }
+                // rótulo junto al precio: de dónde salen los niveles y hace cuánto llegó el último dato
+                bool viejo = f.Antiguedad > 120;
+                using (var fChico = new TextFormat(NinjaTrader.Core.Globals.DirectWriteFactory, "Segoe UI",
+                                                   SharpDX.DirectWrite.FontWeight.Normal, SharpDX.DirectWrite.FontStyle.Normal, 10f))
+                using (var bGris = new SolidColorBrush(rt, viejo ? new Color4(1f, 0.74f, 0.2f, 1f) : new Color4(0.70f, 0.73f, 0.80f, 1f)))
+                using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory,
+                                                "GEX " + Frescura(f, true) + (viejo ? "  ⚠" : ""), fChico, 400, 16))
+                {
+                    float w = lay.Metrics.Width + 8f, h = lay.Metrics.Height + 2f;
+                    float lx = Math.Min(xc + 22f, der - w - 2f), ly = Math.Min(Math.Max(yPrecio + 6f, top + 1f), bot - h - 1f);
+                    rt.FillRectangle(new RectangleF(lx, ly, w, h), bFondo);
+                    rt.DrawTextLayout(new Vector2(lx + 4f, ly + 1f), lay, bGris);
+                }
+                lock (_rects) { _rects.Clear(); foreach (var kv in nuevos) _rects[kv.Key] = kv.Value; }
                 rt.AntialiasMode = aa;
-            }
-        }
-
-        private static void Uno(RenderTarget rt, ChartScale cs, TextFormat fmt, string nombre, double nivel, double precio,
-                                float yPrecio, float xc, float top, float bot, float izq, float der,
-                                SolidColorBrush color, SolidColorBrush fondo, SolidColorBrush texto, StrokeStyle guion,
-                                bool lineas, float desfaseX)
-        {
-            if (double.IsNaN(nivel)) return;
-            float y = cs.GetYByValue(nivel);
-            bool fuera = y < top || y > bot;
-            float yc = Math.Min(Math.Max(y, top + 2f), bot - 2f);
-            if (lineas && !fuera)
-                rt.DrawLine(new Vector2(izq, y), new Vector2(der, y), color, 1.2f, guion);
-
-            // conector desde el cierre de la vela actual hasta el nivel
-            float x = xc + desfaseX;
-            float y0 = Math.Min(Math.Max(yPrecio, top), bot);
-            rt.DrawLine(new Vector2(x, y0), new Vector2(x, yc), color, 2f);
-            rt.DrawLine(new Vector2(x - 4f, yc), new Vector2(x + 4f, yc), color, 2f);
-
-            double dist = nivel - precio;
-            string txt = string.Format(CultureInfo.InvariantCulture, "{0}{1} {2}{3:F2} pts  ({4:F2})",
-                         fuera ? (y < top ? "▲ " : "▼ ") : "", nombre, dist >= 0 ? "+" : "−", Math.Abs(dist), nivel);
-            using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory, txt, fmt, 400, 20))
-            {
-                float w = lay.Metrics.Width + 10f, h = lay.Metrics.Height + 4f;
-                float lx = Math.Min(x + 8f, der - w - 2f);
-                float ly = Math.Min(Math.Max(yc - h / 2f, top + 1f), bot - h - 1f);
-                var caja = new RoundedRectangle { Rect = new RectangleF(lx, ly, w, h), RadiusX = 3f, RadiusY = 3f };
-                rt.FillRoundedRectangle(caja, fondo);
-                rt.DrawRoundedRectangle(caja, color, 1f);
-                rt.DrawTextLayout(new Vector2(lx + 5f, ly + 2f), lay, texto);
             }
         }
     }

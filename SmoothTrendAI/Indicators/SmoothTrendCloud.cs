@@ -192,6 +192,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 GexVencimiento          = STCGexVencimiento.Todos;
                 GexDrawLines            = true;
                 GexShowFlip             = true;
+                GexLabelOffsets         = "";
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -287,7 +288,13 @@ namespace NinjaTrader.NinjaScript.Indicators
                     ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
                 }
                 if (ShowGexLevels && ChartControl != null && !(Parent is NinjaTrader.NinjaScript.StrategyBase))
-                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento);
+                {
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento) { Offsets = GexLabelOffsets };
+                    _gex.Cambio = o => GexLabelOffsets = o;
+                    _gex.Log = linea => Print(linea);
+                    var g = _gex;
+                    ChartControl.Dispatcher.InvokeAsync(() => g.Conectar(ChartControl));
+                }
             }
             else if (State == State.Realtime)
             {
@@ -301,6 +308,11 @@ namespace NinjaTrader.NinjaScript.Indicators
                     ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
                 }
                 _panel = null;
+                if (_gex != null && ChartControl != null)
+                {
+                    var g = _gex;
+                    ChartControl.Dispatcher.InvokeAsync(() => g.Desconectar());
+                }
                 _gex = null;
             }
         }
@@ -316,7 +328,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     STCGexFoto f = _gex.Actualizar(chartControl);
                     int ult = Bars.Count - 1;
                     if (ult >= 0 && f.Ok)
-                        STCGexNiveles.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
+                        _gex.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
                                               chartControl.GetXByBarIndex(ChartBars, ult), GexDrawLines, GexShowFlip);
                 }
                 catch { }
@@ -903,8 +915,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                     double dT = double.IsNaN(g.Techo) ? double.MaxValue : Math.Abs(g.Techo - pr);
                     double dP = double.IsNaN(g.Piso)  ? double.MaxValue : Math.Abs(g.Piso - pr);
                     bool cerca = Math.Min(dT, dP) <= 20.0;   // < 20 pts de una pared: zona de reacción (curso)
+                    bool viejo = g.Antiguedad > 120;
                     _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts",
-                                cerca ? STCEstado.Alerta : STCEstado.Info);
+                                cerca || viejo ? STCEstado.Alerta : STCEstado.Info);
+                    _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                 }
                 else
                     _panel.Fila("Gamma", g.Error ?? "sin datos", STCEstado.Neutro);
@@ -1143,6 +1157,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         public string AIProvider { get; set; }
 
         [NinjaScriptProperty]
+        [PasswordPropertyText(true)]
         [Display(Name = "API Key",
                  Description = "Clave de API del proveedor seleccionado",
                  Order = 4, GroupName = "3. Validación IA")]
@@ -1339,6 +1354,13 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         [Display(Name = "Mostrar también el Flip", Order = 4, GroupName = "9. Niveles GammaContext")]
         public bool GexShowFlip { get; set; }
+
+        // Posición de las etiquetas movidas a mano (se guarda con el workspace)
+        [Browsable(false)]
+        public string GexLabelOffsets { get; set; }
+
+        // La línea de parámetros del gráfico mostraba la API Key en claro: solo el nombre.
+        public override string DisplayName { get { return Name; } }
 
         // ─── Accessor del plot VWAP ────────────────────────────────────────
         [Browsable(false)]
