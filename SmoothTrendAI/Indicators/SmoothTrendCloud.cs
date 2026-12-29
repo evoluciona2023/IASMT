@@ -51,6 +51,7 @@ namespace NinjaTrader.NinjaScript.Indicators
     /// </summary>
     public class SmoothTrendCloud : Indicator
     {
+        private STCGexNiveles _gex;   // Techo/Piso de GammaContext (solo en el gráfico)
         // ─── Serie interna para EMA-de-EMA ────────────────────────────────
         private Series<double> _triggerSeries;
         private EMA            _emaOfTrigger;
@@ -187,6 +188,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                 BigFlowLicenseKey       = "";
                 BigFlowRequireFavor     = false;
                 BigFlowFavorATR         = 0.5;
+                ShowGexLevels           = true;    // 2026-12-29: Techo/Piso de GammaContext con distancia a la vela actual
+                GexVencimiento          = STCGexVencimiento.Todos;
+                GexDrawLines            = true;
+                GexShowFlip             = true;
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -281,6 +286,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                     RemoveDrawObject("STC_Dashboard");
                     ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
                 }
+                if (ShowGexLevels && ChartControl != null && !(Parent is NinjaTrader.NinjaScript.StrategyBase))
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento);
             }
             else if (State == State.Realtime)
             {
@@ -294,6 +301,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
                 }
                 _panel = null;
+                _gex = null;
             }
         }
 
@@ -301,6 +309,18 @@ namespace NinjaTrader.NinjaScript.Indicators
         protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
         {
             base.OnRender(chartControl, chartScale);
+            if (_gex != null)
+            {
+                try
+                {
+                    STCGexFoto f = _gex.Actualizar(chartControl);
+                    int ult = Bars.Count - 1;
+                    if (ult >= 0 && f.Ok)
+                        STCGexNiveles.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
+                                              chartControl.GetXByBarIndex(ChartBars, ult), GexDrawLines, GexShowFlip);
+                }
+                catch { }
+            }
             if (ShowDashboard && _panel != null)
                 _panel.Render(RenderTarget, chartControl, ChartPanel);
         }
@@ -873,6 +893,22 @@ namespace NinjaTrader.NinjaScript.Indicators
             }
             if (_currentVWAP > 0)
                 _panel.Fila("VWAP", $"{_currentVWAP:F2}  ·  precio {(Close[0] > _currentVWAP ? "arriba" : "abajo")}", STCEstado.Info);
+            if (_gex != null)
+            {
+                STCGexFoto g = _gex.Actualizar(ChartControl);
+                if (g.Ok)
+                {
+                    double pr = Close[0];
+                    Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
+                    double dT = double.IsNaN(g.Techo) ? double.MaxValue : Math.Abs(g.Techo - pr);
+                    double dP = double.IsNaN(g.Piso)  ? double.MaxValue : Math.Abs(g.Piso - pr);
+                    bool cerca = Math.Min(dT, dP) <= 20.0;   // < 20 pts de una pared: zona de reacción (curso)
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts",
+                                cerca ? STCEstado.Alerta : STCEstado.Info);
+                }
+                else
+                    _panel.Fila("Gamma", g.Error ?? "sin datos", STCEstado.Neutro);
+            }
             if (UseBigFlowFilter)
                 _panel.Fila("BigFlow", _bfResumen.Length > 0 ? _bfResumen : "sin datos",
                             _bfResumen.Contains("BF✓") ? STCEstado.Ok : STCEstado.Neutro);
@@ -1287,6 +1323,22 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "0 = el nivel debe estar dentro de la nube. 0.5 = hasta media ATR(50) por fuera del borde.",
                  Order = 10, GroupName = "8. BigFlow (GammaContext)")]
         public double BigFlowFavorATR { get; set; }
+
+        // ─── Grupo 9. Niveles GammaContext (Techo / Piso) ─────────────────
+        [Display(Name = "Mostrar Techo y Piso de GammaContext",
+                 Description = "Techo = Call Wall, Piso = Put Wall. Marca la distancia en puntos desde la vela actual. Lee el GEX Panel abierto (o un GCIGexLevels en el gráfico); sin GammaContext no dibuja nada.",
+                 Order = 1, GroupName = "9. Niveles GammaContext")]
+        public bool ShowGexLevels { get; set; }
+
+        [Display(Name = "Vencimiento", Description = "Todos = estructura completa (si no hay, usa 0DTE).",
+                 Order = 2, GroupName = "9. Niveles GammaContext")]
+        public STCGexVencimiento GexVencimiento { get; set; }
+
+        [Display(Name = "Dibujar líneas a lo ancho", Order = 3, GroupName = "9. Niveles GammaContext")]
+        public bool GexDrawLines { get; set; }
+
+        [Display(Name = "Mostrar también el Flip", Order = 4, GroupName = "9. Niveles GammaContext")]
+        public bool GexShowFlip { get; set; }
 
         // ─── Accessor del plot VWAP ────────────────────────────────────────
         [Browsable(false)]
