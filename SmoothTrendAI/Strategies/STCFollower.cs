@@ -214,7 +214,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AIApiKey                = "";
                 AIMinConfidence         = 0.60;
                 UseGexLevels            = true;    // 2026-12-29: Techo/Piso de GammaContext, solo registro
-                GexVencimiento          = STCGexVencimiento.Todos;
+                GexExpiracion          = STCGexVencimiento.IgualQueElPanel;   // los mismos números que se ven en el panel
                 GexDrawOnChart          = true;
                 UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
                 GexMinRoomR             = 1.0;
@@ -379,7 +379,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 }
                 if (UseGexLevels)
                 {
-                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento) { Offsets = GexLabelOffsets };
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexExpiracion) { Offsets = GexLabelOffsets };
                     _gex.Cambio = o => GexLabelOffsets = o;
                     _gex.Log = linea => Print(linea);
                     if (ChartControl != null && GexDrawOnChart)
@@ -1417,7 +1417,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
                     string filtro = UseGexRoomFilter ? $"  ·  filtro ≥{GexMinRoomR:F1}R" : "";
                     bool viejo = g.Antiguedad > 120;
-                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts{filtro}", viejo ? STCEstado.Alerta : STCEstado.Info);
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts (al cierre){filtro}", viejo ? STCEstado.Alerta : STCEstado.Info);
                     _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                     bool alc = _cloud != null && _cloud.TriggerValue >= _cloud.SmoothValue;
                     STCGammaConf cf = STCGexNiveles.Evaluar(g, alc, pr, GexFlipPts, GexEspacioPts);
@@ -1860,9 +1860,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Description = "Techo = Call Wall, Piso = Put Wall. Lee el GEX Panel abierto (o un GCIGexLevels en el gráfico). Solo en tiempo real. Registra cada señal en STC_Gamma_Follower_yyyyMMdd.csv.")]
         public bool UseGexLevels { get; set; }
 
-        [Display(Name = "Vencimiento", Description = "Todos = estructura completa (si no hay, usa 0DTE).",
+        [Display(Name = "Vencimiento", Description = "IgualQueElPanel = el que esté seleccionado en el GEX Panel (los números coinciden con los que ves). Todos = estructura completa. Si el elegido lleva más de 10 min sin actualizarse se usa uno al día y se avisa.",
                  Order = 2, GroupName = "12. Niveles GammaContext")]
-        public STCGexVencimiento GexVencimiento { get; set; }
+        public STCGexVencimiento GexExpiracion { get; set; }
 
         [Display(Name = "Dibujar niveles y distancias en el gráfico", Order = 3, GroupName = "12. Niveles GammaContext")]
         public bool GexDrawOnChart { get; set; }

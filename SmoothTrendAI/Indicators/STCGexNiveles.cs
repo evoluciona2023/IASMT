@@ -24,7 +24,7 @@ using SharpDX.DirectWrite;
 
 namespace NinjaTrader.NinjaScript.Indicators
 {
-    public enum STCGexVencimiento { Todos, ZeroDTE, OneDTE }
+    public enum STCGexVencimiento { Todos, ZeroDTE, OneDTE, IgualQueElPanel }
 
     /// <summary>Foto inmutable de los niveles (NaN = sin dato).</summary>
     public sealed class STCGexFoto
@@ -37,7 +37,17 @@ namespace NinjaTrader.NinjaScript.Indicators
         public string Fuente = "", Estado = "", Error, Venc = "";
         public DateTime LeidoUtc, MensajeUtc;   // MensajeUtc = último mensaje del servidor (MinValue = desconocido)
         /// <summary>Segundos desde el último mensaje del servidor; NaN si no se sabe.</summary>
-        public double Antiguedad { get { return MensajeUtc == DateTime.MinValue ? double.NaN : (DateTime.UtcNow - MensajeUtc).TotalSeconds; } }
+        public DateTime ActualizadoUtc;          // última actualización del vencimiento usado (MinValue = desconocida)
+        public string Aviso = "";                // p. ej. "Todos sin actualizar hace 25 min → 0DTE"
+        /// <summary>Segundos desde la última actualización de los niveles usados (si no se sabe, del último mensaje); NaN si nada.</summary>
+        public double Antiguedad
+        {
+            get
+            {
+                DateTime t = ActualizadoUtc != DateTime.MinValue ? ActualizadoUtc : MensajeUtc;
+                return t == DateTime.MinValue ? double.NaN : (DateTime.UtcNow - t).TotalSeconds;
+            }
+        }
         public bool Ok { get { return Error == null && (!double.IsNaN(Techo) || !double.IsNaN(Piso)); } }
     }
 
@@ -67,7 +77,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         /// <summary>Recibe una línea cada vez que cambia algún nivel (el host la manda a Output).</summary>
         public Action<string> Log;
         private double _ultTecho = double.NaN, _ultPiso = double.NaN, _ultFlip = double.NaN;
-        private string _ultVenc = "";
+        private string _ultVenc = "", _ultAviso = "";
         private static bool Cambio3(double a, double b)
         {
             if (double.IsNaN(a) && double.IsNaN(b)) return false;
@@ -80,7 +90,8 @@ namespace NinjaTrader.NinjaScript.Indicators
         {
             double a = f.Antiguedad;
             string edad = !conEdad || double.IsNaN(a) ? "" : a < 90 ? $"  ·  hace {a:F0} s" : $"  ·  hace {a / 60:F0} min";
-            return (f.Venc.Length > 0 ? "vencimiento " + f.Venc + "  ·  " : "") + f.Fuente + edad;
+            return (f.Venc.Length > 0 ? "vencimiento " + f.Venc + "  ·  " : "") + f.Fuente + edad +
+                   (string.IsNullOrEmpty(f.Aviso) ? "" : "  ·  ⚠ " + f.Aviso);
         }
 
         /// <summary>Relee como mucho una vez por segundo. Se puede llamar desde cualquier hilo.</summary>
@@ -110,12 +121,15 @@ namespace NinjaTrader.NinjaScript.Indicators
                     }
                 }
                 if (f != null && Log != null &&
-                    (Cambio3(f.Techo, _ultTecho) || Cambio3(f.Piso, _ultPiso) || Cambio3(f.Flip, _ultFlip) || f.Venc != _ultVenc))
+                    (Cambio3(f.Techo, _ultTecho) || Cambio3(f.Piso, _ultPiso) || Cambio3(f.Flip, _ultFlip) || f.Venc != _ultVenc || f.Aviso != _ultAviso))
                 {
-                    _ultTecho = f.Techo; _ultPiso = f.Piso; _ultFlip = f.Flip; _ultVenc = f.Venc;
+                    _ultTecho = f.Techo; _ultPiso = f.Piso; _ultFlip = f.Flip; _ultVenc = f.Venc; _ultAviso = f.Aviso;
                     var c = CultureInfo.InvariantCulture;
-                    Log(string.Format(c, "[STC-GEX] {0:HH:mm:ss} {1} {2} ({3}): Techo {4:F2}  Piso {5:F2}  Flip {6:F2}",
-                        DateTime.Now, _simbolo, f.Venc, f.Fuente, f.Techo, f.Piso, f.Flip));
+                    double ed = f.Antiguedad;
+                    Log(string.Format(c, "[STC-GEX] {0:HH:mm:ss} {1} {2} ({3}): Techo {4:F2}  Piso {5:F2}  Flip {6:F2}  · net GEX {7:F0}  net DEX {8:F0}  · niveles de hace {9}{10}",
+                        DateTime.Now, _simbolo, f.Venc, f.Fuente, f.Techo, f.Piso, f.Flip, f.NetGex, f.NetDex,
+                        double.IsNaN(ed) ? "?" : ed < 90 ? ed.ToString("F0", c) + " s" : (ed / 60).ToString("F0", c) + " min",
+                        string.IsNullOrEmpty(f.Aviso) ? "" : "  ⚠ " + f.Aviso));
                 }
                 _foto = f ?? new STCGexFoto
                 {
@@ -180,26 +194,51 @@ namespace NinjaTrader.NinjaScript.Indicators
             object snap = mgr != null ? Campo(mgr, "_snapshot") : null;
             if (snap == null) { r.Error = "GEX Panel sin datos todavía"; return r; }
 
-            string[] sufijos = _venc == STCGexVencimiento.ZeroDTE ? new[] { "Zero" }
-                             : _venc == STCGexVencimiento.OneDTE ? new[] { "One" } : new[] { "All", "Zero" };   // All y, si no hay, 0DTE
+            // Vencimiento pedido: el seleccionado en el panel, o uno fijo
+            string pedido = _venc == STCGexVencimiento.ZeroDTE ? "Zero" : _venc == STCGexVencimiento.OneDTE ? "One" : "All";
+            if (_venc == STCGexVencimiento.IgualQueElPanel)
+            {
+                object sel = Prop(vm, "SelectedExpiration") ?? Campo(vm, "_selectedExpiration") ?? Campo(vm, "_SelectedExpiration");
+                string sx = Convert.ToString(sel, CultureInfo.InvariantCulture) ?? "";
+                pedido = sx.IndexOf("Zero", StringComparison.OrdinalIgnoreCase) >= 0 || sx.Contains("0") ? "Zero"
+                       : sx.IndexOf("One", StringComparison.OrdinalIgnoreCase) >= 0 || sx.Contains("1") ? "One" : "All";
+            }
             Action leer = () =>
             {
-                // los tres niveles del MISMO vencimiento: el primero que tenga Techo o Piso
-                foreach (string x in sufijos)
+                // Cada vencimiento se actualiza por separado (_lastUpdatedAll/Zero/One). Si el pedido lleva
+                // más de 10 min sin actualizarse y otro está al día, se usa el que está al día y se avisa.
+                DateTime ahora = DateTime.UtcNow;
+                Func<string, DateTime> upd = x => { object o = Campo(snap, "_lastUpdated" + x); return o is DateTime ? ((DateTime)o).ToUniversalTime() : DateTime.MinValue; };
+                Func<string, bool> tiene = x => !double.IsNaN(Nivel(snap, "_callWall" + x)) || !double.IsNaN(Nivel(snap, "_putWall" + x));
+                Func<string, bool> fresco = x => { DateTime u = upd(x); return u == DateTime.MinValue || (ahora - u).TotalMinutes <= 10; };
+                Func<string, string> nombre = x => x == "All" ? "Todos" : x == "Zero" ? "0DTE" : "1DTE";
+
+                string usar = null;
+                if (tiene(pedido) && fresco(pedido)) usar = pedido;
+                else
                 {
-                    double t = Nivel(snap, "_callWall" + x), p = Nivel(snap, "_putWall" + x);
-                    if (double.IsNaN(t) && double.IsNaN(p)) continue;
-                    r.Techo = t; r.Piso = p; r.Flip = Nivel(snap, "_zeroGamma" + x);
-                    r.Venc  = x == "All" ? "Todos" : x == "Zero" ? "0DTE" : "1DTE";
-                    break;
+                    foreach (string x in new[] { "Zero", "All", "One" })
+                        if (x != pedido && tiene(x) && fresco(x)) { usar = x; break; }
+                    if (usar != null)
+                    {
+                        DateTime u = upd(pedido);
+                        r.Aviso = nombre(pedido) + (u == DateTime.MinValue ? " sin datos" : " sin actualizar hace " + (ahora - u).TotalMinutes.ToString("F0", CultureInfo.InvariantCulture) + " min") + " → " + nombre(usar);
+                    }
+                    else if (tiene(pedido)) usar = pedido;   // nada fresco: se usa el pedido y la antigüedad lo delata
                 }
+                if (usar != null)
+                {
+                    r.Techo = Nivel(snap, "_callWall" + usar); r.Piso = Nivel(snap, "_putWall" + usar); r.Flip = Nivel(snap, "_zeroGamma" + usar);
+                    r.Venc = nombre(usar); r.ActualizadoUtc = upd(usar);
+                }
+                string est = fresco("All") && !double.IsNaN(Magnitud(snap, "_netGexAll")) ? "All" : "Zero";   // régimen y Flip de toda la estructura, si está al día
                 object lm = Campo(snap, "_lastMessageUtc");
                 if (lm is DateTime) r.MensajeUtc = (DateTime)lm;
 
-                r.FlipTodos  = Nivel(snap, "_zeroGammaAll");  if (double.IsNaN(r.FlipTodos)) r.FlipTodos = Nivel(snap, "_zeroGammaZero");
+                r.FlipTodos  = Nivel(snap, "_zeroGamma" + est);  if (double.IsNaN(r.FlipTodos)) r.FlipTodos = Nivel(snap, "_zeroGammaZero");
                 r.Freno      = Nivel(snap, "_longWallZero");
                 r.Acelerador = Nivel(snap, "_shortFuelZero");
-                r.NetGex     = Magnitud(snap, "_netGexAll");  if (double.IsNaN(r.NetGex)) r.NetGex = Magnitud(snap, "_netGexZero");
+                r.NetGex     = Magnitud(snap, "_netGex" + est);  if (double.IsNaN(r.NetGex)) r.NetGex = Magnitud(snap, "_netGexZero");
                 r.NetDex     = Magnitud(snap, "_netDexZero");
                 var celdas = Campo(snap, "_maxChangeZero") as Array;
                 if (celdas != null)
@@ -595,6 +634,11 @@ namespace NinjaTrader.NinjaScript.Indicators
                     bool movida = _off.TryGetValue(Nombres[k], out o);
                     float lx = Math.Min(xc + 8f, der - w - 2f) + (movida ? o.X : 0f);
                     float ly = yc - h / 2f + (movida ? o.Y : 0f);
+                    if (movida)   // una etiqueta movida nunca queda fuera de la vista
+                    {
+                        lx = Math.Min(Math.Max(lx, izq + 2f), der - w - 2f);
+                        ly = Math.Min(Math.Max(ly, top + 1f), bot - h - 1f);
+                    }
                     ets.Add(new Etiqueta { Nombre = Nombres[k], Texto = txt, YNivel = y, YConector = yc, W = w, H = h,
                                            Caja = new RectangleF(lx, ly, w, h), Fuera = fuera, Movida = movida, Color = colores[k] });
                 }

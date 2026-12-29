@@ -190,7 +190,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 BigFlowRequireFavor     = false;
                 BigFlowFavorATR         = 0.5;
                 ShowGexLevels           = true;    // 2026-12-29: Techo/Piso de GammaContext con distancia a la vela actual
-                GexVencimiento          = STCGexVencimiento.Todos;
+                GexExpiracion          = STCGexVencimiento.IgualQueElPanel;   // los mismos números que se ven en el panel
                 GexDrawLines            = true;
                 GexShowFlip             = true;
                 GexLabelOffsets         = "";
@@ -294,7 +294,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 if (ShowGexLevels && ChartControl != null && !(Parent is NinjaTrader.NinjaScript.StrategyBase))
                 {
-                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento) { Offsets = GexLabelOffsets };
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexExpiracion) { Offsets = GexLabelOffsets };
                     _gex.Cambio = o => GexLabelOffsets = o;
                     _gex.Log = linea => Print(linea);
                     var g = _gex;
@@ -951,7 +951,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     double dP = double.IsNaN(g.Piso)  ? double.MaxValue : Math.Abs(g.Piso - pr);
                     bool cerca = Math.Min(dT, dP) <= 20.0;   // < 20 pts de una pared: zona de reacción (curso)
                     bool viejo = g.Antiguedad > 120;
-                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts",
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts  (al cierre)",
                                 cerca || viejo ? STCEstado.Alerta : STCEstado.Info);
                     _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                     if (GexMarkSignals)
@@ -1386,9 +1386,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Order = 1, GroupName = "9. Niveles GammaContext")]
         public bool ShowGexLevels { get; set; }
 
-        [Display(Name = "Vencimiento", Description = "Todos = estructura completa (si no hay, usa 0DTE).",
+        [Display(Name = "Vencimiento", Description = "IgualQueElPanel = el que esté seleccionado en el GEX Panel (los números coinciden con los que ves). Todos = estructura completa. Si el elegido lleva más de 10 min sin actualizarse se usa uno al día y se avisa.",
                  Order = 2, GroupName = "9. Niveles GammaContext")]
-        public STCGexVencimiento GexVencimiento { get; set; }
+        public STCGexVencimiento GexExpiracion { get; set; }
 
         [Display(Name = "Dibujar líneas a lo ancho", Order = 3, GroupName = "9. Niveles GammaContext")]
         public bool GexDrawLines { get; set; }
