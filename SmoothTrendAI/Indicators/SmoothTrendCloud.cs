@@ -169,6 +169,15 @@ namespace NinjaTrader.NinjaScript.Indicators
                 LevelStopBufferTicks    = 3;
                 LevelTP1Ratio           = 2.0;
                 LevelTP2Ratio           = 4.0;
+                // 2026-12-29: pintar los mismos niveles que STCFollower (sus valores por defecto)
+                NivelesComoEstrategia   = true;
+                EstStopBufferTicks      = 6;
+                EstStopATRMult          = 1.5;
+                EstMinStopTicks         = 20;
+                EstStopNubeMult         = 1.5;
+                EstTP1Ratio             = 1.0;
+                EstTP2Ratio             = 2.0;
+                EstTP3Ratio             = 3.0;
                 UseTimeFilter           = false;
                 LogRejectedSignals      = true;
                 MaxSignalesVisibles     = 10;
@@ -681,10 +690,21 @@ namespace NinjaTrader.NinjaScript.Indicators
             return false;
         }
 
-        // Mismo stop que dibujan los niveles de entrada (TrendStart / CloudPullback)
+        // Mismo stop que dibujan los niveles de entrada (TrendStart / CloudPullback).
+        // Con "Niveles iguales a la estrategia" es la fórmula de STCFollower (STARiskManager):
+        // TrendStart = ancho de nube × 1.5; CloudPullback = extremo de la vela ± 6 ticks;
+        // nunca menos de 1.5 ATR(14) ni de 20 ticks.
         private double DistanciaStop(bool isLong, string setupType)
         {
             double atrP = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
+            if (NivelesComoEstrategia)
+            {
+                double d = setupType == "TrendStart"
+                    ? CloudWidth * EstStopNubeMult
+                    : (isLong ? Close[0] - Low[0] : High[0] - Close[0]) + EstStopBufferTicks * TickSize;
+                d = Math.Max(d, atrP * EstStopATRMult);
+                return Math.Max(d, EstMinStopTicks * TickSize);
+            }
             if (setupType == "TrendStart")
                 return Math.Max(CloudWidth * 1.5, Math.Max(atrP * 1.3, 6 * TickSize));
             double distV = isLong
@@ -723,9 +743,12 @@ namespace NinjaTrader.NinjaScript.Indicators
             double entryP = Close[0];
             double stopD  = DistanciaStop(isLong, setupType);
             double stopP  = isLong ? entryP - stopD : entryP + stopD;
-            double tp1P   = isLong ? entryP + stopD * LevelTP1Ratio : entryP - stopD * LevelTP1Ratio;
-            double tp2P   = isLong ? entryP + stopD * LevelTP2Ratio : entryP - stopD * LevelTP2Ratio;
-            bool   showLvls = ShowEntryLevels && _isRealtime;
+            double tp1P   = isLong ? entryP + stopD * RatioTP1 : entryP - stopD * RatioTP1;
+            double tp2P   = isLong ? entryP + stopD * RatioTP2 : entryP - stopD * RatioTP2;
+            double tp3P   = RatioTP3 <= 0 ? double.NaN
+                          : isLong ? entryP + stopD * RatioTP3 : entryP - stopD * RatioTP3;
+            // También en barras históricas: al recargar, las entradas válidas conservan sus niveles
+            bool   showLvls = ShowEntryLevels;
             if (_isRealtime) _lastSignalTime = Time[0].ToString("HH:mm");
 
             // Con IA, en barras históricas: redibujar lo que la IA decidió en vivo
@@ -743,7 +766,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                         if (isLong) Draw.ArrowUp(this,   arrowTag, autoSc, 0, price, aiBr);
                         else        Draw.ArrowDown(this, arrowTag, autoSc, 0, price, aiBr);
                         Draw.Text(this, textTag, $"IA {dec.Conf * 100:F0}%\n{STCIA.Corto(dec.Motivo, 40)}", 0, yTxt, aiBr);
-                        RegisterSignal(new List<string> { arrowTag, textTag });
+                        var hTags = new List<string> { arrowTag, textTag };
+                        if (showLvls)
+                            hTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, tp3P));
+                        RegisterSignal(hTags);
                     }
                     else
                     {
@@ -772,7 +798,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                 var tags = new List<string> { arrowTag };
                 if (showLvls)
-                    tags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P));
+                    tags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, tp3P));
                 RegisterSignal(tags);
 
                 if (EnableAlerts && _isRealtime)
@@ -807,7 +833,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 Adx         = AdxValue,
                 VwapTicks   = TickSize > 0 && _currentVWAP > 0 ? (Close[0] - _currentVWAP) / TickSize : 0,
                 StopTicks   = TickSize > 0 ? stopD / TickSize : 0,
-                Tp1R        = LevelTP1Ratio,
+                Tp1R        = RatioTP1,
                 BigFlow     = UseBigFlowFilter ? _bfResumen : "",
                 Gamma       = _gammaConf != null && _gammaConf.Ok ? _gammaConf.Json() : null,
                 GammaMarca  = _gammaConf != null ? _gammaConf.Resumen : "",
@@ -880,7 +906,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                         Draw.Text(this, textTag, "IA no disponible\nseñal sin validar", bAgo, txtY, Brushes.Gold);
                         var fTags = new List<string> { arrowTag, textTag };
                         if (showLvls)
-                            fTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, bAgo));
+                            fTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, tp3P, bAgo));
                         RegisterSignal(fTags);
                         if (alerts)
                             Alert($"STC_AIERR_{setupType}_{direction}_{barNum}", Priority.High,
@@ -898,7 +924,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                         var aiTags = new List<string> { arrowTag, textTag };
                         if (showLvls)
-                            aiTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, bAgo));
+                            aiTags.AddRange(DibujarNiveles(isLong, barNum, entryP, stopP, tp1P, tp2P, tp3P, bAgo));
                         RegisterSignal(aiTags);
 
                         if (alerts)
@@ -1051,7 +1077,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         // Devuelve los tags dibujados para que el llamador los incluya en
         // el paquete de RegisterSignal (ver más arriba).
         private List<string> DibujarNiveles(bool isLong, int barNum,
-                                     double entry, double stopP, double tp1P, double tp2P,
+                                     double entry, double stopP, double tp1P, double tp2P, double tp3P,
                                      int barsAgoOffset = 0)
         {
             if (TickSize <= 0) return new List<string>();
@@ -1059,6 +1085,8 @@ namespace NinjaTrader.NinjaScript.Indicators
             double stopT = Math.Abs(entry - stopP) / TickSize;
             double r1T   = Math.Abs(tp1P  - entry) / TickSize;
             double r2T   = Math.Abs(tp2P  - entry) / TickSize;
+            // Valor real del tick del instrumento del gráfico (NQ $5, MNQ $0.50…)
+            double valTick = Instrument != null ? Instrument.MasterInstrument.PointValue * TickSize : TickValue;
 
             int endB   = barsAgoOffset;
             int startB = endB + lineW;
@@ -1077,16 +1105,27 @@ namespace NinjaTrader.NinjaScript.Indicators
 
             // Etiquetas de precio en cada nivel
             Draw.Text(this, tagNTE,  $"ENTRADA  {entry:F2}", textB, entry, Brushes.WhiteSmoke);
-            double riskDollars = stopT * TickValue;
+            double riskDollars = stopT * valTick;
             Draw.Text(this, tagNTS,
-                      $"STOP  {stopP:F2}  (-{stopT:F0}t / ${riskDollars:F0})",
+                      $"STOP  {stopP:F2}  (-{stopT:F0}t / ${riskDollars:F0} x contrato)",
                       textB, stopP, Brushes.OrangeRed);
-            Draw.Text(this, tagNTT1, $"TP1  {tp1P:F2}  (+{r1T:F0}t / 1R)",
+            Draw.Text(this, tagNTT1, $"TP1  {tp1P:F2}  (+{r1T:F0}t / {r1T / Math.Max(1, stopT):0.#}R)",
                       textB, tp1P,  Brushes.LimeGreen);
-            Draw.Text(this, tagNTT2, $"TP2  {tp2P:F2}  (+{r2T:F0}t / 2R)",
+            Draw.Text(this, tagNTT2, $"TP2  {tp2P:F2}  (+{r2T:F0}t / {r2T / Math.Max(1, stopT):0.#}R)",
                       textB, tp2P,  Brushes.SpringGreen);
+            var tags = new List<string> { tagNLE, tagNLS, tagNLT1, tagNLT2, tagNTE, tagNTS, tagNTT1, tagNTT2 };
 
-            return new List<string> { tagNLE, tagNLS, tagNLT1, tagNLT2, tagNTE, tagNTS, tagNTT1, tagNTT2 };
+            if (!double.IsNaN(tp3P))
+            {
+                double r3T = Math.Abs(tp3P - entry) / TickSize;
+                string tagNLT3 = $"NLT3_{barNum}", tagNTT3 = $"NTT3_{barNum}";
+                Draw.Line(this, tagNLT3, startB, tp3P, endB, tp3P, Brushes.Gold);
+                Draw.Text(this, tagNTT3, $"TP3  {tp3P:F2}  (+{r3T:F0}t / {r3T / Math.Max(1, stopT):0.#}R)",
+                          textB, tp3P, Brushes.Gold);
+                tags.Add(tagNLT3);
+                tags.Add(tagNTT3);
+            }
+            return tags;
         }
 
         // ─── Ventanas de horario de calidad (hora local del chart) ────────
@@ -1380,6 +1419,45 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Order = 4, GroupName = "4. Niveles de Entrada")]
         public double LevelTP2Ratio { get; set; }
 
+        // Niveles iguales a STCFollower (sin [NinjaScriptProperty]: no cambia el factory).
+        // Encendido: se ignoran buffer/TP1/TP2 de arriba y se usan estos.
+        [Display(Name = "Niveles iguales a la estrategia",
+                 Description = "Pinta el mismo stop y TP1/TP2/TP3 que usaría STCFollower. Apagado = buffer y ratios de arriba (2R/4R).",
+                 Order = 5, GroupName = "4. Niveles de Entrada")]
+        public bool NivelesComoEstrategia { get; set; }
+
+        [Range(0, 50)]
+        [Display(Name = "Estrategia: buffer stop (ticks)", Order = 6, GroupName = "4. Niveles de Entrada")]
+        public int EstStopBufferTicks { get; set; }
+
+        [Range(0.1, 10.0)]
+        [Display(Name = "Estrategia: stop mínimo (× ATR14)", Order = 7, GroupName = "4. Niveles de Entrada")]
+        public double EstStopATRMult { get; set; }
+
+        [Range(1, 400)]
+        [Display(Name = "Estrategia: stop mínimo (ticks)", Order = 8, GroupName = "4. Niveles de Entrada")]
+        public int EstMinStopTicks { get; set; }
+
+        [Range(0.1, 10.0)]
+        [Display(Name = "Estrategia: stop del cruce (× ancho de nube)", Order = 9, GroupName = "4. Niveles de Entrada")]
+        public double EstStopNubeMult { get; set; }
+
+        [Range(0.1, 20.0)]
+        [Display(Name = "Estrategia: TP1 (× riesgo)", Order = 10, GroupName = "4. Niveles de Entrada")]
+        public double EstTP1Ratio { get; set; }
+
+        [Range(0.1, 20.0)]
+        [Display(Name = "Estrategia: TP2 (× riesgo)", Order = 11, GroupName = "4. Niveles de Entrada")]
+        public double EstTP2Ratio { get; set; }
+
+        [Range(0.0, 20.0)]
+        [Display(Name = "Estrategia: TP3 (× riesgo, 0 = no pintar)", Order = 12, GroupName = "4. Niveles de Entrada")]
+        public double EstTP3Ratio { get; set; }
+
+        private double RatioTP1 => NivelesComoEstrategia ? EstTP1Ratio : LevelTP1Ratio;
+        private double RatioTP2 => NivelesComoEstrategia ? EstTP2Ratio : LevelTP2Ratio;
+        private double RatioTP3 => NivelesComoEstrategia ? EstTP3Ratio : 0;
+
         // ─── Grupo 5. VWAP y Sesión (sin [NinjaScriptProperty] — no altera el factory) ──
 
         [Display(Name = "Mostrar VWAP intradiario",
@@ -1388,7 +1466,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         public bool ShowVWAP { get; set; }
 
         [Display(Name = "Valor del tick ($)",
-                 Description = "Valor monetario de 1 tick del instrumento. MNQ=$2 | NQ=$20 | MES=$1.25 | ES=$12.50",
+                 Description = "Solo de respaldo: el riesgo en $ se calcula con el valor real del instrumento del gráfico (NQ $5 · MNQ $0.50 · ES $12.50 · MES $1.25 por tick).",
                  Order = 2, GroupName = "5. VWAP y Sesión")]
         public double TickValue { get; set; }
 

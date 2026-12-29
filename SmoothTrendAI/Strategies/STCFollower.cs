@@ -767,6 +767,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 RemoveDrawObject(_marcas.Dequeue().Value);
         }
 
+        // Línea del stop de la operación abierta (inicial o movido a breakeven)
+        private void DibujarStop(double precio, string texto, bool isLong)
+        {
+            Draw.HorizontalLine(this, "STC_SL", precio, Brushes.OrangeRed, DashStyleHelper.Dash, 2);
+            Draw.Text(this, "STC_SL_lbl", texto, 0, precio + (isLong ? -TickSize * 2 : TickSize * 2), Brushes.OrangeRed);
+        }
+
         // Opinión de la IA junto a la entrada (la IA solo registra: la entrada se hizo igual)
         private void DibujarOpinionIA(int barra, double y, bool aprobada, double conf, string motivo)
         {
@@ -1035,6 +1042,13 @@ namespace NinjaTrader.NinjaScript.Strategies
             Draw.Text(this, "STC_TP3_lbl", $"TP3 {target3Price:F2}",
                 0, target3Price + (isLong ? TickSize * 2 : -TickSize * 2), Brushes.Gold);
 
+            // Entrada y stop (el stop se redibuja si pasa a breakeven)
+            double stopTk = Math.Abs(Close[0] - risk.StopPrice) / TickSize;
+            Draw.HorizontalLine(this, "STC_ENT", Close[0], Brushes.WhiteSmoke, DashStyleHelper.Dot, 1);
+            Draw.Text(this, "STC_ENT_lbl", $"ENTRADA {Close[0]:F2}",
+                0, Close[0] + (isLong ? TickSize * 2 : -TickSize * 2), Brushes.WhiteSmoke);
+            DibujarStop(risk.StopPrice, $"STOP {risk.StopPrice:F2}  (-{stopTk:F0}t)", isLong);
+
             Print($"[STCFollower] {direction} {setupType} | " +
                   $"Entry={Close[0]:F2} Stop={risk.StopPrice:F2} " +
                   $"TP1={risk.Target1Price:F2} TP2={risk.Target2Price:F2} TP3={target3Price:F2} " +
@@ -1088,6 +1102,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     if (mejora)
                     {
                         _activeStopPrice = bePrice;
+                        DibujarStop(bePrice, $"STOP {bePrice:F2}  (breakeven)", _activeDirection == "LONG");
                         if (BreakEvenPoints > 0)
                             SetStopLoss(n1, CalculationMode.Price, bePrice, false);
                         if (_actTp2Qty > 0) SetStopLoss(n2, CalculationMode.Price, bePrice, false);
@@ -1160,6 +1175,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             RemoveDrawObject("STC_TP1_lbl");
             RemoveDrawObject("STC_TP2_lbl");
             RemoveDrawObject("STC_TP3_lbl");
+            RemoveDrawObject("STC_ENT");
+            RemoveDrawObject("STC_ENT_lbl");
+            RemoveDrawObject("STC_SL");
+            RemoveDrawObject("STC_SL_lbl");
 
             Draw.Text(this, $"X_{CurrentBar}", $"[{razon}]", 0,
                 isLong ? High[0] + TickSize * 6 : Low[0] - TickSize * 6,
