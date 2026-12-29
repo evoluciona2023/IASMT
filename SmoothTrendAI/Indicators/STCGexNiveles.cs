@@ -61,6 +61,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         private readonly string _simbolo;            // "NQ", "ES"… (MNQ→NQ, MES→ES)
         private readonly STCGexVencimiento _venc;
         private volatile List<object> _tabs = new List<object>();
+        private volatile bool _busquedaHecha;   // la primera búsqueda del panel es asíncrona
         private volatile object _gci;
         private DateTime _ultBusquedaPanel = DateTime.MinValue, _ultBusquedaGci = DateTime.MinValue, _ultLectura = DateTime.MinValue;
         private volatile STCGexFoto _foto = new STCGexFoto { Error = "buscando GEX Panel…" };
@@ -133,7 +134,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 _foto = f ?? new STCGexFoto
                 {
-                    Error = motivoPanel ?? (_tabs.Count == 0 ? "abre el GEX Panel de GammaContext (" + _simbolo + ")" : "GEX Panel sin " + _simbolo),
+                    Error = motivoPanel ?? (!_busquedaHecha ? "buscando GEX Panel…"
+                                           : _tabs.Count == 0 ? "abre el GEX Panel de GammaContext (" + _simbolo + ")" : "GEX Panel sin " + _simbolo),
                     LeidoUtc = DateTime.UtcNow
                 };
             }
@@ -175,10 +177,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                             }
                     }
                     catch { }
-                    if (System.Threading.Interlocked.Decrement(ref pendientes) == 0) _tabs = found;
+                    if (System.Threading.Interlocked.Decrement(ref pendientes) == 0) { _tabs = found; _busquedaHecha = true; }
                 });
             }
-            if (pendientes == 0) _tabs = found;
+            if (pendientes == 0) { _tabs = found; _busquedaHecha = true; }
         }
 
         private STCGexFoto LeerPanel(object tab)

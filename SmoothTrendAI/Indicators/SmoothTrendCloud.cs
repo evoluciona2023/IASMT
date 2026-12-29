@@ -52,6 +52,7 @@ namespace NinjaTrader.NinjaScript.Indicators
     public class SmoothTrendCloud : Indicator
     {
         private STCGexNiveles _gex;   // Techo/Piso de GammaContext (solo en el gráfico)
+        private DateTime      _ultTablero = DateTime.MinValue;
         private STCGammaConf  _gammaConf;   // confirmación gamma de la última señal (viaja a la IA)
         // ─── Serie interna para EMA-de-EMA ────────────────────────────────
         private Series<double> _triggerSeries;
@@ -326,6 +327,12 @@ namespace NinjaTrader.NinjaScript.Indicators
         protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
         {
             base.OnRender(chartControl, chartScale);
+            // Tablero en vivo cada 2 s (con OnBarClose solo se redibujaba al cerrar cada barra)
+            if (ShowDashboard && _panel != null && _isRealtime && (DateTime.UtcNow - _ultTablero).TotalSeconds >= 2)
+            {
+                _ultTablero = DateTime.UtcNow;
+                TriggerCustomEvent(o => { if (CurrentBar >= 0) ActualizarDashboard(); }, null);
+            }
             if (_gex != null)
             {
                 try
@@ -940,18 +947,20 @@ namespace NinjaTrader.NinjaScript.Indicators
             }
             if (_currentVWAP > 0)
                 _panel.Fila("VWAP", $"{_currentVWAP:F2}  ·  precio {(Close[0] > _currentVWAP ? "arriba" : "abajo")}", STCEstado.Info);
-            if (_gex != null)
+            if (_gex != null && !_isRealtime)
+                _panel.Fila("Gamma", "se activa en tiempo real (el GEX Panel no tiene historial)", STCEstado.Neutro);
+            else if (_gex != null)
             {
                 STCGexFoto g = _gex.Actualizar(ChartControl);
                 if (g.Ok)
                 {
-                    double pr = Close[0];
+                    double pr = Bars.GetClose(Bars.Count - 1);   // último precio (el tablero se refresca cada 2 s)
                     Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
                     double dT = double.IsNaN(g.Techo) ? double.MaxValue : Math.Abs(g.Techo - pr);
                     double dP = double.IsNaN(g.Piso)  ? double.MaxValue : Math.Abs(g.Piso - pr);
                     bool cerca = Math.Min(dT, dP) <= 20.0;   // < 20 pts de una pared: zona de reacción (curso)
                     bool viejo = g.Antiguedad > 120;
-                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts  (al cierre)",
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}" + (GexShowFlip ? $"  ·  Flip {d(g.Flip)}" : "") + " pts",
                                 cerca || viejo ? STCEstado.Alerta : STCEstado.Info);
                     _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                     if (GexMarkSignals)

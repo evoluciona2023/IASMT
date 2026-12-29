@@ -65,6 +65,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private string         _bfDash = "—  desactivado";
         private string         _bfIA   = "";
         private STCGexNiveles  _gex;   // Techo/Piso GammaContext
+        private DateTime       _ultTablero = DateTime.MinValue;
         private STCGammaConf   _gammaConf;   // confirmación gamma de la señal en curso (viaja a la IA)
         private STCPanel       _panel;             // tablero arrastrable               // resumen BigFlow para la IA (cultura invariante)
 
@@ -1408,16 +1409,18 @@ namespace NinjaTrader.NinjaScript.Strategies
             STCEstado eBf = STCPanel.Prefijo(ref bf);
             _panel.Fila("BigFlow", bf, eBf == STCEstado.Info ? STCEstado.Neutro : eBf);
 
-            if (_gex != null)
+            if (_gex != null && State != State.Realtime)
+                _panel.Fila("Gamma", "se activa en tiempo real (el GEX Panel no tiene historial)", STCEstado.Neutro);
+            else if (_gex != null)
             {
                 STCGexFoto g = _gex.Actualizar(ChartControl);
                 if (g.Ok)
                 {
-                    double pr = Close[0];
+                    double pr = Bars.GetClose(Bars.Count - 1);   // último precio (el tablero se refresca cada 2 s)
                     Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
                     string filtro = UseGexRoomFilter ? $"  ·  filtro ≥{GexMinRoomR:F1}R" : "";
                     bool viejo = g.Antiguedad > 120;
-                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts (al cierre){filtro}", viejo ? STCEstado.Alerta : STCEstado.Info);
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts{filtro}", viejo ? STCEstado.Alerta : STCEstado.Info);
                     _panel.Fila("", STCGexNiveles.Frescura(g) + (viejo ? "  ·  ⚠ sin datos nuevos" : ""), viejo ? STCEstado.Alerta : STCEstado.Neutro);
                     bool alc = _cloud != null && _cloud.TriggerValue >= _cloud.SmoothValue;
                     STCGammaConf cf = STCGexNiveles.Evaluar(g, alc, pr, GexFlipPts, GexEspacioPts);
@@ -1464,6 +1467,13 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
         {
             base.OnRender(chartControl, chartScale);
+            // Tablero en vivo: con Calculate.OnBarClose solo se redibujaba al cerrar cada barra
+            // (en Range lento podía quedarse minutos mostrando lo de la última barra).
+            if (ShowDashboard && _panel != null && State == State.Realtime && (DateTime.UtcNow - _ultTablero).TotalSeconds >= 2)
+            {
+                _ultTablero = DateTime.UtcNow;
+                TriggerCustomEvent(o => { if (_cloud != null && _adx != null && CurrentBar >= BarsRequiredToTrade) DibujarTablero(); }, null);
+            }
             if (_gex != null && GexDrawOnChart)
             {
                 try
