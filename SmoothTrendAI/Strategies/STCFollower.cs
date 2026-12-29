@@ -64,6 +64,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private string         _bfCsvBase;
         private string         _bfDash = "—  desactivado";
         private string         _bfIA   = "";
+        private STCGexNiveles  _gex;   // Techo/Piso GammaContext
         private STCPanel       _panel;             // tablero arrastrable               // resumen BigFlow para la IA (cultura invariante)
 
         // ── Validación IA (solo registro: opina, no bloquea) ────────────────
@@ -211,6 +212,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 UseAIValidation         = false;
                 AIApiKey                = "";
                 AIMinConfidence         = 0.60;
+                UseGexLevels            = true;    // 2026-12-29: Techo/Piso de GammaContext, solo registro
+                GexVencimiento          = STCGexVencimiento.Todos;
+                GexDrawOnChart          = true;
+                UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
+                GexMinRoomR             = 1.0;
                 BigFlowRequireFavor     = false; // true = sin nivel a favor en la nube no hay entrada
                 BigFlowFavorATR         = 0.5;   // "cerca de la nube" = a ≤ 0.5 ATR(50) del borde
 
@@ -366,6 +372,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                     RemoveDrawObject("STC_Dashboard");
                     ChartControl.Dispatcher.InvokeAsync(() => _panel?.Conectar(ChartControl, ChartPanel));
                 }
+                if (UseGexLevels)
+                    _gex = new STCGexNiveles(Instrument?.MasterInstrument?.Name, GexVencimiento);
             }
             else if (State == State.Realtime)
             {
@@ -396,6 +404,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     ChartControl.Dispatcher.InvokeAsync(() => pnl.Desconectar());
                 }
                 _panel = null;
+                _gex = null;
                 CerrarBigFlowCsv();
             }
         }
@@ -654,6 +663,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             // ── BigFlow: ¿hay un nivel de operaciones grandes antes del TP1? ─
             if (!EvaluarBigFlow(direction, setupType, risk)) return;
+
+            // ── GammaContext: espacio hasta el Techo (largos) / Piso (cortos) ─
+            if (!EvaluarGamma(direction, setupType, risk)) return;
 
             // ── Filtro R:R mínimo ─────────────────────────────────────────────
             if (UseMinRR)
@@ -1243,6 +1255,49 @@ namespace NinjaTrader.NinjaScript.Strategies
             return false;
         }
 
+        // ─── GammaContext: Techo (Call Wall) / Piso (Put Wall) ──────────────────
+        // Solo en tiempo real: el GEX Panel no tiene historial, así que en barras
+        // históricas los niveles serían los de ahora y no los de ese momento.
+        // Registra cada señal en STC_Gamma_Follower_yyyyMMdd.csv; el filtro está
+        // apagado por defecto hasta tener datos para validarlo.
+        /// <summary>true = la señal puede seguir; false = bloqueada por falta de espacio hasta la pared.</summary>
+        private bool EvaluarGamma(string direction, string setupType, STARiskParameters risk)
+        {
+            if (_gex == null || State != State.Realtime) return true;
+            STCGexFoto g = _gex.Actualizar(ChartControl);
+            bool   isLong   = direction == "LONG";
+            double close    = Close[0];
+            double stopD    = Math.Abs(close - risk.StopPrice);
+            double pared    = isLong ? g.Techo : g.Piso;                       // pared delante
+            double espalda  = isLong ? g.Piso  : g.Techo;                      // pared detrás
+            double room     = double.IsNaN(pared) ? double.NaN : (isLong ? pared - close : close - pared);
+            double back     = double.IsNaN(espalda) ? double.NaN : (isLong ? close - espalda : espalda - close);
+            double roomR    = double.IsNaN(room) || stopD <= 0 ? double.NaN : room / stopD;
+            // room < 0: el precio ya pasó la pared → no hay pared delante, no se bloquea
+            bool blocked = UseGexRoomFilter && g.Ok && !double.IsNaN(roomR) && room >= 0 && roomR < GexMinRoomR;
+
+            try
+            {
+                string path = Path.Combine(NinjaTrader.Core.Globals.UserDataDir, $"STC_Gamma_Follower_{DateTime.Now:yyyyMMdd}.csv");
+                bool nuevo = !File.Exists(path);
+                var c = CultureInfo.InvariantCulture;
+                Func<double, string> f = v => double.IsNaN(v) ? "" : v.ToString("F2", c);
+                using (var w = new StreamWriter(path, true))
+                {
+                    if (nuevo) w.WriteLine("time,instrument,direction,setup,close,stop,tp1,techo,piso,flip,room_pts,room_R,back_pts,fuente,estado,blocked");
+                    w.WriteLine(string.Join(",", Time[0].ToString("yyyy-MM-dd HH:mm:ss", c), Instrument.FullName, direction, setupType,
+                        f(close), f(risk.StopPrice), f(risk.Target1Price), f(g.Techo), f(g.Piso), f(g.Flip),
+                        f(room), f(roomR), f(back), g.Fuente, g.Ok ? "ok" : (g.Error ?? "").Replace(',', ';'), blocked ? "1" : "0"));
+                }
+            }
+            catch (Exception ex) { Print($"[STC-GAMMA] No se pudo escribir el CSV: {ex.Message}"); }
+
+            if (!blocked) return true;
+            _dashSignalStatus = $"⚠ GAMMA  {(isLong ? "Techo" : "Piso")} a {room:F1} pts ({roomR:F2}R) < {GexMinRoomR:F1}R";
+            Print($"[STC-DIAG] BLOQUEADO Gamma: {direction} {setupType} {(isLong ? "Techo" : "Piso")}={pared:F2} espacio={room:F1} pts ({roomR:F2}R) < {GexMinRoomR:F1}R");
+            return false;
+        }
+
         // Al terminar (backtest o al deshabilitar): trades reales del run para cruzarlos con las señales.
         private void CerrarBigFlowCsv()
         {
@@ -1325,6 +1380,20 @@ namespace NinjaTrader.NinjaScript.Strategies
             STCEstado eBf = STCPanel.Prefijo(ref bf);
             _panel.Fila("BigFlow", bf, eBf == STCEstado.Info ? STCEstado.Neutro : eBf);
 
+            if (_gex != null)
+            {
+                STCGexFoto g = _gex.Actualizar(ChartControl);
+                if (g.Ok)
+                {
+                    double pr = Close[0];
+                    Func<double, string> d = v => double.IsNaN(v) ? "—" : (v - pr >= 0 ? "+" : "−") + Math.Abs(v - pr).ToString("F1", CultureInfo.InvariantCulture);
+                    string filtro = UseGexRoomFilter ? $"  ·  filtro ≥{GexMinRoomR:F1}R" : "";
+                    _panel.Fila("Gamma", $"Techo {d(g.Techo)}  ·  Piso {d(g.Piso)}  ·  Flip {d(g.Flip)} pts{filtro}", STCEstado.Info);
+                }
+                else
+                    _panel.Fila("Gamma", g.Error ?? "sin datos", STCEstado.Neutro);
+            }
+
             if (UseAIValidation)
             {
                 string ia = _iaDash ?? "";
@@ -1361,6 +1430,18 @@ namespace NinjaTrader.NinjaScript.Strategies
         protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
         {
             base.OnRender(chartControl, chartScale);
+            if (_gex != null && GexDrawOnChart)
+            {
+                try
+                {
+                    STCGexFoto f = _gex.Actualizar(chartControl);
+                    int ult = Bars.Count - 1;
+                    if (ult >= 0 && f.Ok)
+                        STCGexNiveles.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, f, Bars.GetClose(ult),
+                                              chartControl.GetXByBarIndex(ChartBars, ult), true, true);
+                }
+                catch { }
+            }
             if (ShowDashboard && _panel != null)
                 _panel.Render(RenderTarget, chartControl, ChartPanel);
         }
@@ -1739,6 +1820,26 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Confianza mínima IA (0–1)", Order = 3, GroupName = "11. Validación IA",
                  Description = "Umbral con el que la IA marcaría la entrada como aprobada (se registra; no bloquea).")]
         public double AIMinConfidence { get; set; }
+
+        // 12. Niveles GammaContext (Techo / Piso)
+        [Display(Name = "Leer Techo y Piso de GammaContext", Order = 1, GroupName = "12. Niveles GammaContext",
+                 Description = "Techo = Call Wall, Piso = Put Wall. Lee el GEX Panel abierto (o un GCIGexLevels en el gráfico). Solo en tiempo real. Registra cada señal en STC_Gamma_Follower_yyyyMMdd.csv.")]
+        public bool UseGexLevels { get; set; }
+
+        [Display(Name = "Vencimiento", Description = "Todos = estructura completa (si no hay, usa 0DTE).",
+                 Order = 2, GroupName = "12. Niveles GammaContext")]
+        public STCGexVencimiento GexVencimiento { get; set; }
+
+        [Display(Name = "Dibujar niveles y distancias en el gráfico", Order = 3, GroupName = "12. Niveles GammaContext")]
+        public bool GexDrawOnChart { get; set; }
+
+        [Display(Name = "Bloquear si la pared está cerca (filtro)", Order = 4, GroupName = "12. Niveles GammaContext",
+                 Description = "LARGO: no entra si el Techo está a menos de N × stop. CORTO: igual con el Piso. Apagado = solo registro. Sin validar.")]
+        public bool UseGexRoomFilter { get; set; }
+
+        [Range(0.0, 10.0)]
+        [Display(Name = "Espacio mínimo hasta la pared (× stop)", Order = 5, GroupName = "12. Niveles GammaContext")]
+        public double GexMinRoomR { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]
