@@ -79,8 +79,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 
         // ─── Historial de señales visibles (flechas + texto IA + niveles + ✗) ─
         // Cada señal se registra como un paquete de tags con su día de sesión.
-        // Se conservan las MaxSignalesVisibles más recientes y solo las del día:
-        // cuando llega una señal de una sesión nueva se borran las del día anterior.
+        // Se conservan las MaxSignalesVisibles más recientes (también de días anteriores).
+        // Con SoloSenalesDelDia, al llegar una señal de una sesión nueva se borran las del día anterior.
         private readonly Queue<KeyValuePair<DateTime, List<string>>> _signalHistory =
             new Queue<KeyValuePair<DateTime, List<string>>>();
         // Decisiones de la IA ya registradas: al recargar se redibujan tal como fueron
@@ -180,7 +180,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 EstTP3Ratio             = 3.0;
                 UseTimeFilter           = false;
                 LogRejectedSignals      = true;
-                MaxSignalesVisibles     = 10;
+                MaxSignalesVisibles     = 20;
+                SoloSenalesDelDia       = false;
                 MarcarRechazadas        = true;
                 ShowVWAP                = true;
                 TickValue               = 2.0;
@@ -1171,7 +1172,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         {
             // Día de sesión: la sesión de futuros empieza a la hora de reinicio (18:00)
             DateTime dia = Time[0].AddHours(24 - VWAPSessionResetHour).Date;
-            while (_signalHistory.Count > 0 && _signalHistory.Peek().Key < dia)
+            while (SoloSenalesDelDia && _signalHistory.Count > 0 && _signalHistory.Peek().Key < dia)
                 foreach (var tag in _signalHistory.Dequeue().Value)
                     RemoveDrawObject(tag);
             _signalHistory.Enqueue(new KeyValuePair<DateTime, List<string>>(dia, tags));
@@ -1379,11 +1380,16 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Order = 10, GroupName = "3. Validación IA")]
         public bool LogRejectedSignals { get; set; }
 
-        [Range(1, 50)]
-        [Display(Name = "Señales visibles (máx., solo del día)",
-                 Description = "Cuántas señales (flechas, ✗ de la IA y ✗ de filtros) quedan en el gráfico. Las de días anteriores se borran.",
+        [Range(1, 500)]
+        [Display(Name = "Señales visibles hacia atrás",
+                 Description = "Cuántas señales (flechas con sus niveles, ✗ de la IA y ✗ de filtros) quedan en el gráfico, contando desde la más reciente hacia atrás. Incluye días anteriores salvo que actives 'Solo las del día'.",
                  Order = 11, GroupName = "3. Validación IA")]
         public int MaxSignalesVisibles { get; set; }
+
+        [Display(Name = "Solo las del día",
+                 Description = "Encendido: al empezar una sesión nueva se borran las señales del día anterior (y además aplica el máximo de arriba).",
+                 Order = 13, GroupName = "3. Validación IA")]
+        public bool SoloSenalesDelDia { get; set; }
 
         [Display(Name = "Marcar señales bloqueadas por filtros (✗)",
                  Description = "Pone una ✗ gris con el motivo (contra el día, extendido, M15, BigFlow, gamma) donde hubo señal pero un filtro la bloqueó. No marca las de fuera de horario.",

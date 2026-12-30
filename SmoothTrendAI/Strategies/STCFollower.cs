@@ -228,7 +228,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 GexExpiracion          = STCGexVencimiento.IgualQueElPanel;   // los mismos números que se ven en el panel
                 GexDrawOnChart          = true;
                 MarcarBloqueadas        = true;
-                MaxMarcasVisibles       = 10;
+                MaxMarcasVisibles       = 20;
+                SoloMarcasDelDia        = false;
                 UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
                 GexMinRoomR             = 1.0;
                 GexLabelOffsets         = "";
@@ -760,7 +761,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             // Solo las del día de sesión (empieza 18:00) y las N más recientes
             DateTime dia = Time[0].AddHours(6).Date;
-            while (_marcas.Count > 0 && _marcas.Peek().Key < dia)
+            while (SoloMarcasDelDia && _marcas.Count > 0 && _marcas.Peek().Key < dia)
                 RemoveDrawObject(_marcas.Dequeue().Value);
             _marcas.Enqueue(new KeyValuePair<DateTime, string>(dia, tag));
             while (_marcas.Count > Math.Max(1, MaxMarcasVisibles))
@@ -2037,9 +2038,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Description = "Pone una ✗ gris con el motivo (ADX, contra el día, extendido, cooldown, BigFlow, gamma…) donde hubo señal pero no se entró. No marca las de fuera de horario.")]
         public bool MarcarBloqueadas { get; set; }
 
-        [Range(1, 50)]
-        [Display(Name = "Marcas ✗ visibles (máx., solo del día)", Order = 5, GroupName = "7. Visualización")]
+        [Range(1, 500)]
+        [Display(Name = "Marcas ✗ visibles hacia atrás", Order = 5, GroupName = "7. Visualización",
+                 Description = "Cuántas ✗ de señales bloqueadas quedan en el gráfico, desde la más reciente hacia atrás (incluye días anteriores salvo 'Solo las del día'). Las entradas tomadas se ven siempre.")]
         public int MaxMarcasVisibles { get; set; }
+
+        [Display(Name = "Marcas ✗ solo del día", Order = 6, GroupName = "7. Visualización",
+                 Description = "Encendido: al empezar una sesión nueva se borran las ✗ del día anterior.")]
+        public bool SoloMarcasDelDia { get; set; }
 
         // Posición del tablero tras moverlo con el mouse (se guarda con el workspace)
         [Browsable(false)]
