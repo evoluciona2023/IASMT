@@ -180,7 +180,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 EstTP3Ratio             = 3.0;
                 UseTimeFilter           = false;
                 LogRejectedSignals      = true;
-                MaxSignalesVisibles     = 20;
+                MaxSignalesVisibles     = 3;
                 SoloSenalesDelDia       = false;
                 MarcarRechazadas        = true;
                 ShowVWAP                = true;

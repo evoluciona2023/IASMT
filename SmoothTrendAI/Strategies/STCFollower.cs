@@ -228,7 +228,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 GexExpiracion          = STCGexVencimiento.IgualQueElPanel;   // los mismos números que se ven en el panel
                 GexDrawOnChart          = true;
                 MarcarBloqueadas        = true;
-                MaxMarcasVisibles       = 20;
+                MaxMarcasVisibles       = 3;
                 SoloMarcasDelDia        = false;
                 UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
                 GexMinRoomR             = 1.0;
