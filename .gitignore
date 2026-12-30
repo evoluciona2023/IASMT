@@ -14,3 +14,7 @@ desktop.ini
 
 # Logs generados en runtime (van en NT8\logs, no en el repo)
 *.csv
+
+# Herramientas de evaluación (compiladas)
+SmoothTrendAI/Tools/**/bin/
+SmoothTrendAI/Tools/**/obj/
