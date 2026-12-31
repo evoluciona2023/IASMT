@@ -86,6 +86,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         // Decisiones de la IA ya registradas: al recargar se redibujan tal como fueron
         private Dictionary<string, STCIA.Decision> _iaHist = new Dictionary<string, STCIA.Decision>();
         private SimpleFont _fuenteRech;
+        private readonly STCNivelesEntrada _niveles = new STCNivelesEntrada();   // cajas de entrada/stop/TP
 
         // ─── Validación IA ─────────────────────────────────────────────────
         private bool   _isRealtime;
@@ -273,6 +274,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _segmentStartBar    = 0;
                 _oldSegmentBars     = new Queue<int>();
                 _signalHistory.Clear();
+                _niveles.Limpiar();
                 _fuenteRech         = new SimpleFont("Arial", 10);
                 _iaHist             = new Dictionary<string, STCIA.Decision>();
                 if (EnableAIValidation)
@@ -353,6 +355,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                 _ultTablero = DateTime.UtcNow;
                 TriggerCustomEvent(o => { if (CurrentBar >= 0) ActualizarDashboard(); }, null);
             }
+            // Cajas de entrada/stop/TP (debajo de las etiquetas GEX y del tablero)
+            if (ShowEntryLevels)
+                try { _niveles.Dibujar(RenderTarget, chartControl, chartScale, ChartPanel, ChartBars); } catch { }
             if (_gex != null)
             {
                 try
@@ -1072,61 +1077,27 @@ namespace NinjaTrader.NinjaScript.Indicators
         }
 
         // ─── Niveles de entrada/stop/TP en el chart ───────────────────────
-        // barsAgoOffset: cuántas barras han pasado desde la barra de señal.
-        // Cuando se llama desde OnBarUpdate síncronamente = 0.
-        // Cuando se llama desde la cola de pendientes = CurrentBar - barNum.
-        // Devuelve los tags dibujados para que el llamador los incluya en
-        // el paquete de RegisterSignal (ver más arriba).
+        // Se dibujan en OnRender como caja de posición (STCNivelesEntrada): zona roja hasta
+        // el stop, verde hasta el último objetivo, proyectada a la derecha de la vela de señal.
+        // Devuelve un tag "NIV_<barra>" para que RegisterSignal la quite junto con su señal.
         private List<string> DibujarNiveles(bool isLong, int barNum,
                                      double entry, double stopP, double tp1P, double tp2P, double tp3P,
                                      int barsAgoOffset = 0)
         {
             if (TickSize <= 0) return new List<string>();
-            const int lineW = 5; // ancho en barras de las líneas horizontales
-            double stopT = Math.Abs(entry - stopP) / TickSize;
-            double r1T   = Math.Abs(tp1P  - entry) / TickSize;
-            double r2T   = Math.Abs(tp2P  - entry) / TickSize;
             // Valor real del tick del instrumento del gráfico (NQ $5, MNQ $0.50…)
             double valTick = Instrument != null ? Instrument.MasterInstrument.PointValue * TickSize : TickValue;
+            _niveles.Agregar(barNum, isLong, entry, stopP, tp1P, tp2P, tp3P, valTick, TickSize);
+            if (State == State.Realtime) ForceRefresh();
+            return new List<string> { "NIV_" + barNum };
+        }
 
-            int endB   = barsAgoOffset;
-            int startB = endB + lineW;
-            int textB  = endB + 1;
-
-            string tagNLE = $"NLE_{barNum}",  tagNLS  = $"NLS_{barNum}";
-            string tagNLT1 = $"NLT1_{barNum}", tagNLT2 = $"NLT2_{barNum}";
-            string tagNTE = $"NTE_{barNum}",  tagNTS  = $"NTS_{barNum}";
-            string tagNTT1 = $"NTT1_{barNum}", tagNTT2 = $"NTT2_{barNum}";
-
-            // Líneas horizontales (5 barras de ancho desde la barra de señal)
-            Draw.Line(this, tagNLE,  startB, entry, endB, entry, Brushes.WhiteSmoke);
-            Draw.Line(this, tagNLS,  startB, stopP, endB, stopP, Brushes.OrangeRed);
-            Draw.Line(this, tagNLT1, startB, tp1P,  endB, tp1P,  Brushes.LimeGreen);
-            Draw.Line(this, tagNLT2, startB, tp2P,  endB, tp2P,  Brushes.SpringGreen);
-
-            // Etiquetas de precio en cada nivel
-            Draw.Text(this, tagNTE,  $"ENTRADA  {entry:F2}", textB, entry, Brushes.WhiteSmoke);
-            double riskDollars = stopT * valTick;
-            Draw.Text(this, tagNTS,
-                      $"STOP  {stopP:F2}  (-{stopT:F0}t / ${riskDollars:F0} x contrato)",
-                      textB, stopP, Brushes.OrangeRed);
-            Draw.Text(this, tagNTT1, $"TP1  {tp1P:F2}  (+{r1T:F0}t / {r1T / Math.Max(1, stopT):0.#}R)",
-                      textB, tp1P,  Brushes.LimeGreen);
-            Draw.Text(this, tagNTT2, $"TP2  {tp2P:F2}  (+{r2T:F0}t / {r2T / Math.Max(1, stopT):0.#}R)",
-                      textB, tp2P,  Brushes.SpringGreen);
-            var tags = new List<string> { tagNLE, tagNLS, tagNLT1, tagNLT2, tagNTE, tagNTS, tagNTT1, tagNTT2 };
-
-            if (!double.IsNaN(tp3P))
-            {
-                double r3T = Math.Abs(tp3P - entry) / TickSize;
-                string tagNLT3 = $"NLT3_{barNum}", tagNTT3 = $"NTT3_{barNum}";
-                Draw.Line(this, tagNLT3, startB, tp3P, endB, tp3P, Brushes.Gold);
-                Draw.Text(this, tagNTT3, $"TP3  {tp3P:F2}  (+{r3T:F0}t / {r3T / Math.Max(1, stopT):0.#}R)",
-                          textB, tp3P, Brushes.Gold);
-                tags.Add(tagNLT3);
-                tags.Add(tagNTT3);
-            }
-            return tags;
+        // Quita un objeto de una señal: los niveles viven en _niveles, el resto son dibujos de NT8
+        private void QuitarDibujo(string tag)
+        {
+            int barra;
+            if (tag.StartsWith("NIV_") && int.TryParse(tag.Substring(4), out barra)) _niveles.Quitar(barra);
+            else RemoveDrawObject(tag);
         }
 
         // ─── Ventanas de horario de calidad (hora local del chart) ────────
@@ -1174,11 +1145,11 @@ namespace NinjaTrader.NinjaScript.Indicators
             DateTime dia = Time[0].AddHours(24 - VWAPSessionResetHour).Date;
             while (SoloSenalesDelDia && _signalHistory.Count > 0 && _signalHistory.Peek().Key < dia)
                 foreach (var tag in _signalHistory.Dequeue().Value)
-                    RemoveDrawObject(tag);
+                    QuitarDibujo(tag);
             _signalHistory.Enqueue(new KeyValuePair<DateTime, List<string>>(dia, tags));
             while (_signalHistory.Count > Math.Max(1, MaxSignalesVisibles))
                 foreach (var tag in _signalHistory.Dequeue().Value)
-                    RemoveDrawObject(tag);
+                    QuitarDibujo(tag);
         }
 
         // ─── ✗ gris junto a la vela: señal bloqueada por un filtro ──────────
