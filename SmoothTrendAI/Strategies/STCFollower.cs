@@ -199,7 +199,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 UseVolatilityFilter = false;
                 VolSpikeMax         = 3.0;   // ATR5/ATR50 o velocidad de barras 5/50 > 3× = spike
                 UseExtensionFilter  = true;
-                MaxExtensionATR     = 0.75;  // cierre a >0.75 ATR del borde de la nube = extendido
+                MaxExtensionATR     = 0.83;  // cierre a >0.83 ATR del borde de la nube = extendido
 
                 // A favor del día (2026-12-28): largos solo por encima de la apertura de las 9:30,
                 // cortos solo por debajo, con margen en ATR(14). En la simulación jun–dic redujo
