@@ -1,6 +1,6 @@
 // Niveles de una entrada (entrada, stop, TP1/TP2/TP3) proyectados a la derecha desde la vela
 // de señal hasta donde terminó la operación. Para no tapar las velas: sin rellenos, líneas
-// finas, una franja delgada roja/verde al final y etiquetas mínimas (✓/✗); la ficha completa
+// finas y etiquetas compactas con precio (✓/✗ según se alcanzó); la ficha completa
 // (precios, pts, $, R) solo mientras la operación de la última señal sigue abierta.
 // Se dibuja en OnRender con SharpDX (no son objetos de dibujo de NT8).
 #region Using declarations
@@ -75,6 +75,7 @@ namespace NinjaTrader.NinjaScript.Indicators
             using (var bOroT     = new SolidColorBrush(rt, new Color4(0.95f, 0.77f, 0.25f, 0.85f)))
             using (var bBlancoT  = new SolidColorBrush(rt, new Color4(0.92f, 0.93f, 0.95f, 0.85f)))
             using (var bGuia     = new SolidColorBrush(rt, new Color4(0.75f, 0.77f, 0.82f, 0.30f)))
+            using (var bFondoC   = new SolidColorBrush(rt, new Color4(0.07f, 0.08f, 0.11f, 0.78f)))
             using (var bFondo    = new SolidColorBrush(rt, new Color4(0.07f, 0.08f, 0.11f, 0.88f)))
             using (var bTexto    = new SolidColorBrush(rt, new Color4(0.95f, 0.96f, 0.98f, 1f)))
             using (var guion     = new StrokeStyle(NinjaTrader.Core.Globals.D2DFactory,
@@ -106,7 +107,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     int fin = tapada ? lista[k + 1].Barra : finCaja;
                     if (fin < cb.FromIndex || n.Barra > cb.ToIndex) continue;           // fuera de la vista
                     float x0 = cc.GetXByBarIndex(cb, n.Barra);
-                    float x1 = Math.Min(x0 + paso * Math.Max(1, fin - n.Barra), der - 2f);
+                    float x1 = Math.Min(x0 + Math.Max(paso * Math.Max(1, fin - n.Barra), tapada ? 0f : 45f), der - 2f);   // mínimo legible con barras comprimidas
                     if (x1 <= izq) continue;
 
                     double tpFin = !double.IsNaN(n.Tp3) ? n.Tp3 : !double.IsNaN(n.Tp2) ? n.Tp2 : n.Tp1;
@@ -126,8 +127,6 @@ namespace NinjaTrader.NinjaScript.Indicators
 
                     // Sin rellenos sobre las velas: solo líneas finas semitransparentes y una franja
                     // delgada al final de la caja (rojo = riesgo, verde = objetivo) para leer el R:R.
-                    rt.FillRectangle(new RectangleF(x1 - 3f, Math.Min(yE, yS), 3f, Math.Abs(yS - yE)), bRojoT);
-                    rt.FillRectangle(new RectangleF(x1 - 3f, Math.Min(yE, yT), 3f, Math.Abs(yT - yE)), bVerdeT);
 
                     double riesgoT = n.TickSize > 0 ? Math.Abs(n.Entrada - n.Stop) / n.TickSize : 0;
                     double riesgoPts = Math.Abs(n.Entrada - n.Stop);
@@ -148,16 +147,16 @@ namespace NinjaTrader.NinjaScript.Indicators
                     Func<double, string> rTxt = tp => riesgoPts > 0
                         ? (Math.Abs(tp - n.Entrada) / riesgoPts).ToString("0.#", inv) + "R" : "";
 
-                    linea(n.Entrada, bBlanco, bBlancoT, n.Largo ? "▲" : "▼",
+                    linea(n.Entrada, bBlanco, bBlancoT, string.Format(inv, "{0} {1:F2}", n.Largo ? "▲" : "▼", n.Entrada),
                           string.Format(inv, "{0} {1:F2}", n.Largo ? "▲ Largo" : "▼ Corto", n.Entrada), false);
-                    linea(n.Stop, bRojo, bRojoT, stopTocado ? "✗ SL" : "SL",
+                    linea(n.Stop, bRojo, bRojoT, string.Format(inv, "{0}SL {1:F2}", stopTocado ? "✗ " : "", n.Stop),
                           string.Format(inv, "{0}Stop {1:F2} · −{2:F1} pts · ${3:F0}",
                                         stopTocado ? "✗ " : "", n.Stop, riesgoPts, riesgoT * n.ValTick), false);
-                    linea(n.Tp1, bVerde,  bVerdeT,  t1 ? "✓ 1" : "1",
+                    linea(n.Tp1, bVerde,  bVerdeT,  string.Format(inv, "{0}TP1 {1:F2}", t1 ? "✓ " : "", n.Tp1),
                           string.Format(inv, "{0}TP1 {1:F2} · {2}", t1 ? "✓ " : "", n.Tp1, rTxt(n.Tp1)), true);
-                    linea(n.Tp2, bVerde2, bVerde2T, t2 ? "✓ 2" : "2",
+                    linea(n.Tp2, bVerde2, bVerde2T, string.Format(inv, "{0}TP2 {1:F2}", t2 ? "✓ " : "", n.Tp2),
                           string.Format(inv, "{0}TP2 {1:F2} · {2}", t2 ? "✓ " : "", n.Tp2, rTxt(n.Tp2)), true);
-                    linea(n.Tp3, bOro,    bOroT,    t3 ? "✓ 3" : "3",
+                    linea(n.Tp3, bOro,    bOroT,    string.Format(inv, "{0}TP3 {1:F2}", t3 ? "✓ " : "", n.Tp3),
                           string.Format(inv, "{0}TP3 {1:F2} · {2}", t3 ? "✓ " : "", n.Tp3, rTxt(n.Tp3)), true);
 
                     var f = ultima ? fmt : fmtCorto;
@@ -195,9 +194,10 @@ namespace NinjaTrader.NinjaScript.Indicators
                         }
                         else
                         {
-                            // etiqueta mínima: solo texto del color del nivel, sin fondo
+                            // etiqueta compacta: fondo oscuro pequeño para que se lea sobre cualquier vela
+                            rt.FillRoundedRectangle(new RoundedRectangle { Rect = r.Caja, RadiusX = 2f, RadiusY = 2f }, bFondoC);
                             using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory, r.Texto, f, 400, 18))
-                                rt.DrawTextLayout(new Vector2(r.Caja.X + 2f, r.Caja.Y), lay, r.Color);
+                                rt.DrawTextLayout(new Vector2(r.Caja.X + 3f, r.Caja.Y + 0.5f), lay, r.Color);
                         }
                     }
                 }
