@@ -1,7 +1,7 @@
 // Niveles de una entrada (entrada, stop, TP1/TP2/TP3) proyectados a la derecha desde la vela
 // de señal hasta donde terminó la operación. Para no tapar las velas: sin rellenos, líneas
-// finas semitransparentes, una franja delgada roja/verde al final y etiquetas mínimas; la ficha
-// completa solo para la última señal, en el espacio vacío tras la última vela.
+// finas, una franja delgada roja/verde al final y etiquetas mínimas (✓/✗); la ficha completa
+// (precios, pts, $, R) solo mientras la operación de la última señal sigue abierta.
 // Se dibuja en OnRender con SharpDX (no son objetos de dibujo de NT8).
 #region Using declarations
 using System;
@@ -33,6 +33,8 @@ namespace NinjaTrader.NinjaScript.Indicators
         public void Agregar(int barra, bool largo, double entrada, double stop, double tp1, double tp2, double tp3,
                             double valTick, double tickSize)
         {
+            Func<double, double> rt = v => double.IsNaN(v) || tickSize <= 0 ? v : Math.Round(v / tickSize) * tickSize;
+            entrada = rt(entrada); stop = rt(stop); tp1 = rt(tp1); tp2 = rt(tp2); tp3 = rt(tp3);
             lock (_lock)
             {
                 _lista.RemoveAll(n => n.Barra == barra);
@@ -67,11 +69,11 @@ namespace NinjaTrader.NinjaScript.Indicators
             using (var bVerde2   = new SolidColorBrush(rt, new Color4(0.20f, 0.90f, 0.65f, 1f)))
             using (var bOro      = new SolidColorBrush(rt, new Color4(0.95f, 0.77f, 0.25f, 1f)))
             using (var bBlanco   = new SolidColorBrush(rt, new Color4(0.92f, 0.93f, 0.95f, 1f)))
-            using (var bRojoT    = new SolidColorBrush(rt, new Color4(0.94f, 0.33f, 0.31f, 0.70f)))
-            using (var bVerdeT   = new SolidColorBrush(rt, new Color4(0.30f, 0.80f, 0.45f, 0.65f)))
-            using (var bVerde2T  = new SolidColorBrush(rt, new Color4(0.20f, 0.90f, 0.65f, 0.60f)))
-            using (var bOroT     = new SolidColorBrush(rt, new Color4(0.95f, 0.77f, 0.25f, 0.65f)))
-            using (var bBlancoT  = new SolidColorBrush(rt, new Color4(0.92f, 0.93f, 0.95f, 0.60f)))
+            using (var bRojoT    = new SolidColorBrush(rt, new Color4(0.94f, 0.33f, 0.31f, 0.90f)))
+            using (var bVerdeT   = new SolidColorBrush(rt, new Color4(0.30f, 0.80f, 0.45f, 0.85f)))
+            using (var bVerde2T  = new SolidColorBrush(rt, new Color4(0.20f, 0.90f, 0.65f, 0.85f)))
+            using (var bOroT     = new SolidColorBrush(rt, new Color4(0.95f, 0.77f, 0.25f, 0.85f)))
+            using (var bBlancoT  = new SolidColorBrush(rt, new Color4(0.92f, 0.93f, 0.95f, 0.85f)))
             using (var bGuia     = new SolidColorBrush(rt, new Color4(0.75f, 0.77f, 0.82f, 0.30f)))
             using (var bFondo    = new SolidColorBrush(rt, new Color4(0.07f, 0.08f, 0.11f, 0.88f)))
             using (var bTexto    = new SolidColorBrush(rt, new Color4(0.95f, 0.96f, 0.98f, 1f)))
@@ -86,7 +88,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     Nivel n = lista[k];
                     // ── Cómo terminó: se recorre desde la vela siguiente a la señal ──
                     // Si en una misma vela se tocan stop y objetivo, se asume el stop (conservador).
-                    bool stopTocado = false, t1 = false, t2 = false, t3 = false;
+                    bool stopTocado = false, t1 = false, t2 = false, t3 = false, tpFinal = false;
                     int finOp = Math.Min(n.Barra + AnchoBarras, ultBarra);
                     for (int i = n.Barra + 1; i <= Math.Min(n.Barra + AnchoBarras, ultBarra); i++)
                     {
@@ -96,7 +98,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                         if (n.Largo ? contra <= n.Stop : contra >= n.Stop) { stopTocado = true; finOp = i; break; }
                         t1 |= llega(n.Tp1); t2 |= llega(n.Tp2); t3 |= llega(n.Tp3);
                         double tpUlt = !double.IsNaN(n.Tp3) ? n.Tp3 : !double.IsNaN(n.Tp2) ? n.Tp2 : n.Tp1;
-                        if (llega(tpUlt)) { finOp = i; break; }
+                        if (llega(tpUlt)) { finOp = i; tpFinal = true; break; }
                     }
                     int finCaja = Math.Max(finOp, n.Barra + 3);
                     // Una señal posterior que empieza antes de que esta termine la "tapa": queda tenue
@@ -131,16 +133,16 @@ namespace NinjaTrader.NinjaScript.Indicators
                     double riesgoPts = Math.Abs(n.Entrada - n.Stop);
                     // La última señal, si a la derecha de la última vela hay espacio libre, lleva la
                     // ficha completa allí (no tapa velas). Las demás llevan una etiqueta corta.
-                    bool ultima = k == lista.Length - 1;
-                    float xUltVela = cc.GetXByBarIndex(cb, ultBarra) + paso * 0.6f;
+                    bool abierta = !stopTocado && !tpFinal && n.Barra + AnchoBarras > ultBarra;
+                    bool ultima = k == lista.Length - 1 && abierta;
                     var rot = new List<Rotulo>();
                     Action<double, SolidColorBrush, SolidColorBrush, string, string, bool> linea =
                         (precio, color, colorT, corto, largo, discontinua) =>
                     {
                         if (double.IsNaN(precio)) return;
                         float y = cs.GetYByValue(precio);
-                        if (discontinua) rt.DrawLine(new Vector2(x0, y), new Vector2(x1, y), colorT, 1f, guion);
-                        else             rt.DrawLine(new Vector2(x0, y), new Vector2(x1, y), colorT, 1.3f);
+                        if (discontinua) rt.DrawLine(new Vector2(x0, y), new Vector2(x1, y), colorT, 1.2f, guion);
+                        else             rt.DrawLine(new Vector2(x0, y), new Vector2(x1, y), colorT, 1.5f);
                         rot.Add(new Rotulo { Texto = ultima ? largo : corto, Y = y, Color = color });
                     };
                     Func<double, string> rTxt = tp => riesgoPts > 0
@@ -163,11 +165,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     foreach (var r in rot)
                         using (var lay = new TextLayout(NinjaTrader.Core.Globals.DirectWriteFactory, r.Texto, f, 400, 18))
                         { wMax = Math.Max(wMax, lay.Metrics.Width + (ultima ? 12f : 6f)); hMax = Math.Max(hMax, lay.Metrics.Height + (ultima ? 3f : 1f)); }
-                    float lx;
-                    bool ficha = ultima && der - Math.Max(x1, xUltVela) > wMax + 12f;
-                    if (ficha)            lx = Math.Max(x1, xUltVela) + 8f;           // espacio vacío tras la última vela
-                    else if (ultima)      lx = Math.Min(x1 + 4f, der - wMax - 2f);
-                    else                  lx = x1 + 2f;
+                    float lx = ultima ? Math.Min(x1 + 6f, der - wMax - 2f) : x1 + 3f;
                     for (int i = 0; i < rot.Count; i++)
                     {
                         var r = rot[i];
