@@ -214,6 +214,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 GexBlockSignals         = false;
                 GexFlipPts              = 50;
                 GexEspacioPts           = 50;
+                GexBloquearPared        = true;    // 2026-12-31: sin señal si el Techo/Piso está a menos de N × stop
+                GexParedMinR            = 1.0;     // 1 stop = ni siquiera hay espacio hasta TP1
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -678,8 +680,29 @@ namespace NinjaTrader.NinjaScript.Indicators
             _gammaConf = null;
             if (_gex == null || !_isRealtime) return false;
             bool isLong = direction == "LONG";
-            STCGammaConf c = STCGexNiveles.Evaluar(_gex.Actualizar(ChartControl), isLong, Close[0], GexFlipPts, GexEspacioPts);
+            STCGexFoto foto = _gex.Actualizar(ChartControl);
+            STCGammaConf c = STCGexNiveles.Evaluar(foto, isLong, Close[0], GexFlipPts, GexEspacioPts);
             _gammaConf = c;
+
+            // Pared delante (Techo para largos, Piso para cortos) demasiado cerca: no hay recorrido.
+            // Sin GammaContext no hay foto válida y no se bloquea nada.
+            if (GexBloquearPared && foto != null && foto.Ok)
+            {
+                double pared = isLong ? foto.Techo : foto.Piso;
+                double stopD = DistanciaStop(isLong, setupType);
+                double room  = double.IsNaN(pared) ? double.NaN : (isLong ? pared - Close[0] : Close[0] - pared);
+                // room < 0: el precio ya pasó la pared → no hay pared delante
+                if (!double.IsNaN(room) && room >= 0 && stopD > 0 && room < GexParedMinR * stopD)
+                {
+                    STCGexNiveles.LogCsv($"STC_Gamma_Indicador_{DateTime.Today:yyyyMMdd}.csv", Time[0], Instrument?.FullName ?? "",
+                                         direction, setupType, Close[0], stopD, c, true,
+                                         (EnableAIValidation ? "ia" : "sin_ia") + "|bloq_pared");
+                    LogRechazada(direction, setupType, isLong ? "TECHO" : "PISO",
+                                 string.Format(CultureInfo.InvariantCulture, "{0}={1:F2} a {2:F1} pts ({3:F2}× stop) < {4:F1}",
+                                               isLong ? "Techo" : "Piso", pared, room, room / stopD, GexParedMinR));
+                    return true;
+                }
+            }
             bool bloquear = GexBlockSignals && c.Ok && c.Contra > 0;
             STCGexNiveles.LogCsv($"STC_Gamma_Indicador_{DateTime.Today:yyyyMMdd}.csv", Time[0], Instrument?.FullName ?? "",
                                  direction, setupType, Close[0], DistanciaStop(isLong, setupType), c, bloquear,
@@ -1163,6 +1186,8 @@ namespace NinjaTrader.NinjaScript.Indicators
             string txt    = reason == "DIA" ? "contra el día"
                           : reason == "M15" ? "M15 en contra"
                           : reason == "GAMMA" ? "gamma en contra"
+                          : reason == "TECHO" ? "Techo cerca"
+                          : reason == "PISO"  ? "Piso cerca"
                           : reason.ToLowerInvariant();
             double y = isLong ? Low[0] - TickSize * 8 : High[0] + TickSize * 8;
             Draw.Text(this, tag, false, $"✗ {(setupType == "TrendStart" ? "T1" : "T2")} {txt}", 0, y, 0,
@@ -1569,6 +1594,15 @@ namespace NinjaTrader.NinjaScript.Indicators
         [Range(0, 500)]
         [Display(Name = "Espacio mínimo hasta el siguiente nivel (pts)", Order = 8, GroupName = "9. Niveles GammaContext")]
         public double GexEspacioPts { get; set; }
+
+        [Display(Name = "Sin señal si el Techo/Piso está cerca",
+                 Description = "LARGO: no da señal si el Techo (Call Wall) está a menos de N × stop por encima. CORTO: igual con el Piso (Put Wall) por debajo. Sin GammaContext no hace nada. Solo en tiempo real.",
+                 Order = 9, GroupName = "9. Niveles GammaContext")]
+        public bool GexBloquearPared { get; set; }
+
+        [Range(0.0, 10.0)]
+        [Display(Name = "Espacio mínimo hasta Techo/Piso (× stop)", Order = 10, GroupName = "9. Niveles GammaContext")]
+        public double GexParedMinR { get; set; }
 
         // La línea de parámetros del gráfico mostraba la API Key en claro: solo el nombre.
         public override string DisplayName { get { return Name; } }

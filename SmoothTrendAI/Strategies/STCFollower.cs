@@ -231,7 +231,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 MarcarBloqueadas        = true;
                 MaxMarcasVisibles       = 3;
                 SoloMarcasDelDia        = false;
-                UseGexRoomFilter        = false;   // sin datos suficientes para validarlo: apagado
+                UseGexRoomFilter        = true;    // 2026-12-31: sin entrada si el Techo/Piso está a < 1 stop (sin GammaContext no hace nada)
                 GexMinRoomR             = 1.0;
                 GexLabelOffsets         = "";
                 UseGexConfirm           = false;   // bloquear con Γ✗: sin validar
@@ -2000,7 +2000,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         public bool GexDrawOnChart { get; set; }
 
         [Display(Name = "Bloquear si la pared está cerca (filtro)", Order = 4, GroupName = "12. Niveles GammaContext",
-                 Description = "LARGO: no entra si el Techo está a menos de N × stop. CORTO: igual con el Piso. Apagado = solo registro. Sin validar.")]
+                 Description = "LARGO: no entra si el Techo (Call Wall) está a menos de N × stop por encima. CORTO: igual con el Piso (Put Wall). Sin GammaContext no hace nada. Solo en tiempo real.")]
         public bool UseGexRoomFilter { get; set; }
 
         [Range(0.0, 10.0)]
