@@ -192,14 +192,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // Validación 2026-12-10 (MNQ jun–dic, 321 trades reales + 2047 señales
                 // simuladas): rango y volatilidad NO mejoraron resultados (lo bloqueado
                 // rendía igual o mejor) → apagados por defecto. Solo la extensión mostró
-                // una mejora consistente (débil) con umbral ~0.5–0.75 ATR.
+                // una mejora consistente (débil) con umbral ~0.5–0.75 ATR. 2026-12-31: con señales
+                // reales 18–30 dic lo bloqueado entre 0.75 y 1.0 ATR rindió +0.4R/op → umbral 1.0.
                 UseRangeFilter      = false;
                 ChopMax             = 61.8;  // Choppiness(14) > 61.8 = rango
                 MaxCloudFlips       = 3;     // >3 cambios de color de nube en 30 barras = whipsaw
                 UseVolatilityFilter = false;
                 VolSpikeMax         = 3.0;   // ATR5/ATR50 o velocidad de barras 5/50 > 3× = spike
                 UseExtensionFilter  = true;
-                MaxExtensionATR     = 0.83;  // cierre a >0.83 ATR del borde de la nube = extendido
+                MaxExtensionATR     = 1.0;   // cierre a >1.0 ATR del borde de la nube = extendido
 
                 // A favor del día (2026-12-28): largos solo por encima de la apertura de las 9:30,
                 // cortos solo por debajo, con margen en ATR(14). En la simulación jun–dic redujo

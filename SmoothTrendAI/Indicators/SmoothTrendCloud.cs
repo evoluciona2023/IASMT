@@ -191,7 +191,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ADXPeriod               = 14;
                 ADXMinTrend             = 15;
                 UseMarketFilter         = true;
-                MktMaxExtensionATR      = 0.83;
+                MktMaxExtensionATR      = 1.0;
                 UseDayDirection         = true;    // 2026-12-28: no dibujar señales contra el día
                 DayDirectionATR         = 0.5;
                 UseBigFlowFilter        = true;
